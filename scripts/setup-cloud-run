@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Provision an isolated pilot using the caller's selected Google Cloud project.
+set -euo pipefail
+: "${PROJECT:?Set PROJECT before provisioning}"
+: "${REGION:?Set REGION before provisioning}"
+: "${HINTSTITCH_ADMIN_EMAIL:?Set the administrator email}"
+: "${HINTSTITCH_APP_ORIGIN:?Set the HTTPS origin of the React application}"
+: "${HINTSTITCH_PROJECT_ID:?Set the widget project ID}"
+: "${HINTSTITCH_SMTP_HOST:?Set the STARTTLS hostname}"
+: "${HINTSTITCH_SMTP_FROM:?Set the sender email}"
+cd "$(dirname "$0")/.."
+export SERVICE=${SERVICE:-hintstitch}
+export SECRET_PREFIX=${SECRET_PREFIX:-$SERVICE}
+export INSTANCE_CONNECTION_NAME="$PROJECT:$REGION:$SERVICE"
+export RUNTIME_ACCOUNT="$SERVICE@$PROJECT.iam.gserviceaccount.com"
+export IMAGE=${IMAGE:-$REGION-docker.pkg.dev/$PROJECT/$SERVICE/server:0.1.0}
+
+cloud() { gcloud "$@" --project="$PROJECT" --quiet; }
+umask 077
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+if ! cloud artifacts repositories describe "$SERVICE" --location="$REGION" >/dev/null; then
+  cloud artifacts repositories create "$SERVICE" --repository-format=docker --location="$REGION"
+fi
+if ! cloud iam service-accounts describe "$RUNTIME_ACCOUNT" >/dev/null; then
+  cloud iam service-accounts create "$SERVICE"
+fi
+cloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$RUNTIME_ACCOUNT" --role=roles/cloudsql.client --condition=None --format='value(etag)'
+if ! cloud sql instances describe "$SERVICE" >/dev/null; then
+  cloud sql instances create "$SERVICE" --region="$REGION" --database-version=POSTGRES_16 --edition=ENTERPRISE --tier=db-f1-micro --availability-type=zonal --storage-size=10GB
+fi
+if ! cloud sql databases describe hintstitch --instance="$SERVICE" >/dev/null; then
+  cloud sql databases create hintstitch --instance="$SERVICE"
+fi
+
+secret_exists() { cloud secrets describe "$SECRET_PREFIX-$1" >/dev/null; }
+create_secret() {
+  cloud secrets create "$SECRET_PREFIX-$1" --data-file="$scratch/$1" --replication-policy=automatic
+}
+grant_read() {
+  cloud secrets add-iam-policy-binding "$SECRET_PREFIX-$1" --member="serviceAccount:$RUNTIME_ACCOUNT" --role=roles/secretmanager.secretAccessor --format='value(etag)'
+}
+
+if ! secret_exists database; then
+  password=$(openssl rand -hex 32)
+  printf 'postgresql://hintstitch:%s@localhost/hintstitch?host=/cloudsql/%s' "$password" "$INSTANCE_CONNECTION_NAME" > "$scratch/database"
+  unset password
+  create_secret database
+fi
+# If setup was interrupted after creating the secret, retry with the same password.
+if [[ -z $(cloud sql users list --instance="$SERVICE" --filter='name=hintstitch' --format='value(name)') ]]; then
+  cloud secrets versions access latest --secret="$SECRET_PREFIX-database" --out-file="$scratch/database"
+  python3 - "$scratch" <<'PY'
+from pathlib import Path
+from urllib.parse import urlsplit
+import json, sys
+root = Path(sys.argv[1])
+password = urlsplit((root/"database").read_text()).password
+if not password:
+    raise SystemExit("Database secret has no password")
+(root/"db-flags.json").write_text(json.dumps({"--password": password}))
+PY
+  cloud sql users create hintstitch --instance="$SERVICE" --flags-file="$scratch/db-flags.json"
+fi
+if ! secret_exists master; then
+  openssl rand -base64 32 | tr -d '\n' > "$scratch/master"
+  create_secret master
+fi
+if ! secret_exists proxy; then
+  openssl rand -hex 32 | tr -d '\n' > "$scratch/proxy"
+  create_secret proxy
+fi
+for purpose in database master proxy; do grant_read "$purpose"; done
+if [[ -n ${HINTSTITCH_SMTP_USER:-} ]]; then
+  if ! secret_exists smtp; then
+    if [[ -z ${HINTSTITCH_SMTP_PASSWORD:-} ]]; then
+      read -rs -p 'SMTP password: ' HINTSTITCH_SMTP_PASSWORD
+      printf '\n'
+    fi
+    printf %s "$HINTSTITCH_SMTP_PASSWORD" > "$scratch/smtp"
+    unset HINTSTITCH_SMTP_PASSWORD
+    create_secret smtp
+  fi
+  grant_read smtp
+fi
+cloud builds submit . --config=deploy/cloudbuild.yaml --substitutions="_IMAGE=$IMAGE" --region="$REGION"
+./scripts/deploy-cloud-run

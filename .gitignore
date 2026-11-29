@@ -6,3 +6,7 @@ node_modules/
 dist/
 coverage/
 target/
+hintstitch.sqlite3*
+hintstitch.toml
+test-results/
+playwright-report/

@@ -1,0 +1,762 @@
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use anyhow::Result;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{HeaderMap, Request, StatusCode},
+};
+use serde_json::{Value, json};
+use tempfile::tempdir;
+use tower::ServiceExt;
+
+use crate::{
+    http::router,
+    mail::{Delivery, Mail, deliver_next},
+    secrets::Secrets,
+    store::{CODE_TTL, Store, Verification},
+};
+
+#[derive(Default)]
+struct Inbox(Mutex<Vec<Mail>>);
+impl Delivery for Inbox {
+    async fn send(&self, mail: Mail) -> Result<()> {
+        self.0.lock().unwrap().push(mail);
+        Ok(())
+    }
+}
+
+async fn open(path: &Path) -> Arc<Store> {
+    let projects = BTreeMap::from([
+        ("a".into(), "https://app.test".into()),
+        ("b".into(), "https://other.test".into()),
+    ]);
+    Store::connect(path, projects, Secrets::new(&[7; 32]).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn request(
+    app: &Router,
+    path: &str,
+    body: Option<Value>,
+    cookie: &str,
+    host: &str,
+) -> (StatusCode, HeaderMap, String) {
+    let mut req = Request::builder()
+        .uri(path)
+        .header("host", host)
+        .header("cookie", cookie);
+    let payload = if let Some(json) = body {
+        req = req
+            .method("POST")
+            .header("origin", format!("https://{host}"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", "stable-key");
+        Body::from(json.to_string())
+    } else {
+        Body::empty()
+    };
+    let response = app
+        .clone()
+        .oneshot(req.body(payload).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    let text = String::from_utf8(to_bytes(body, 128 * 1024).await.unwrap().to_vec()).unwrap();
+    (parts.status, parts.headers, text)
+}
+
+async fn code_from_mail(store: &Store, inbox: &Inbox) -> String {
+    assert!(deliver_next(store, inbox).await.unwrap());
+    let messages = inbox.0.lock().unwrap();
+    messages
+        .last()
+        .unwrap()
+        .body
+        .split_whitespace()
+        .find_map(|word| {
+            let word = word.trim_end_matches('.');
+            (word.len() == 6 && word.bytes().all(|b| b.is_ascii_digit())).then(|| word.to_owned())
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn visitor_flow_survives_retries_and_restart() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("feedback.db");
+    let store = open(&file).await;
+    let app = router(store.clone());
+    let inbox = Inbox::default();
+    let host = "app.test";
+    let challenges = "/feedback/v1/projects/a/challenges";
+    let sessions = "/feedback/v1/projects/a/sessions";
+    let feedback = "/feedback/v1/projects/a/feedback";
+
+    let (status, _, body) = request(
+        &app,
+        challenges,
+        Some(json!({"email":"user@EXAMPLE.org"})),
+        "",
+        host,
+    )
+    .await;
+    assert_eq!(status, 202);
+    let challenge = serde_json::from_str::<Value>(&body).unwrap()["challengeId"].clone();
+    let code = code_from_mail(&store, &inbox).await;
+    let verify = Some(json!({"challengeId":challenge,"code":code}));
+    let (first, second) = tokio::join!(
+        request(&app, sessions, verify.clone(), "", host),
+        request(&app, sessions, verify, "", host)
+    );
+    let (ok, reused) = if first.0 == 204 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(ok.0, 204);
+    assert_eq!(reused.0, 401);
+    let header = ok.1["set-cookie"].to_str().unwrap();
+    for flag in [
+        "Secure",
+        "HttpOnly",
+        "SameSite=Strict",
+        "Path=/feedback/v1/projects/a/",
+    ] {
+        assert!(header.contains(flag));
+    }
+    let cookie = header.split(';').next().unwrap();
+    assert_eq!(request(&app, sessions, None, cookie, host).await.0, 204);
+    assert_eq!(
+        request(
+            &app,
+            "/feedback/v1/projects/b/sessions",
+            None,
+            cookie,
+            "other.test"
+        )
+        .await
+        .0,
+        401
+    );
+    assert_eq!(
+        request(&app, sessions, None, cookie, "other.test").await.0,
+        403
+    );
+    let comment = Some(json!({"comment":"<script>alert(1)</script>"}));
+    assert_eq!(
+        request(&app, feedback, comment.clone(), "", host).await.0,
+        401
+    );
+    let (a, b) = tokio::join!(
+        request(&app, feedback, comment.clone(), cookie, host),
+        request(&app, feedback, comment.clone(), cookie, host)
+    );
+    assert_eq!((a.0, b.0), (StatusCode::CREATED, StatusCode::CREATED));
+    assert_eq!(a.2, b.2);
+    assert_eq!(
+        request(
+            &app,
+            feedback,
+            Some(json!({"comment":"changed"})),
+            cookie,
+            host
+        )
+        .await
+        .0,
+        409
+    );
+    let counts: (i64, i64) =
+        sqlx::query_as("SELECT (SELECT count(*) FROM reports),(SELECT count(*) FROM outbox)")
+            .fetch_one(&store.db)
+            .await
+            .unwrap();
+    assert_eq!(counts, (1, 1));
+
+    struct Offline;
+    impl Delivery for Offline {
+        async fn send(&self, _: Mail) -> Result<()> {
+            anyhow::bail!("SMTP offline")
+        }
+    }
+    assert!(deliver_next(&store, &Offline).await.unwrap());
+    assert!(!deliver_next(&store, &inbox).await.unwrap());
+    sqlx::query("UPDATE outbox SET due=0")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    drop(app);
+    store.db.close().await;
+    let store = open(&file).await;
+    let app = router(store.clone());
+    assert!(deliver_next(&store, &inbox).await.unwrap());
+    assert!(!deliver_next(&store, &inbox).await.unwrap());
+    let mail = inbox.0.lock().unwrap().pop().unwrap();
+    assert_eq!(mail.to, "user@example.org");
+    let path = mail
+        .body
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("https://app.test")
+        .unwrap();
+    let (status, headers, html) = request(&app, path, None, "", host).await;
+    assert_eq!(status, 200);
+    assert_eq!(headers["referrer-policy"], "no-referrer");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert!(html.contains("&lt;script&gt;"));
+    assert_eq!(request(&app, path, None, "", "other.test").await.0, 404);
+    sqlx::query("UPDATE reports SET link_expires=0")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(request(&app, path, None, "", host).await.0, 404);
+    sqlx::query("UPDATE sessions SET expires=0")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(request(&app, sessions, None, cookie, host).await.0, 401);
+}
+
+#[tokio::test]
+async fn challenge_limits_and_project_boundaries() {
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let origin = "https://app.test";
+    let issue = || store.challenge("a", origin, "one@app.test");
+    let id = issue().await.unwrap().unwrap();
+    assert!(issue().await.unwrap().is_none());
+    let code = code_from_mail(&store, &Inbox::default()).await;
+    assert!(matches!(
+        store.verify("b", origin, &id, &code).await.unwrap(),
+        Verification::Invalid
+    ));
+    for _ in 0..4 {
+        assert!(matches!(
+            store.verify("a", origin, &id, "wrong").await.unwrap(),
+            Verification::Invalid
+        ));
+    }
+    assert!(matches!(
+        store.verify("a", origin, &id, "wrong").await.unwrap(),
+        Verification::Limited
+    ));
+    assert!(matches!(
+        store.verify("a", origin, &id, &code).await.unwrap(),
+        Verification::Limited
+    ));
+    for _ in 0..4 {
+        sqlx::query("UPDATE challenges SET issued=issued-61")
+            .execute(&store.db)
+            .await
+            .unwrap();
+        assert!(issue().await.unwrap().is_some());
+    }
+    sqlx::query("UPDATE challenges SET issued=issued-61")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    assert!(issue().await.unwrap().is_none());
+    sqlx::query("UPDATE challenges SET issued=issued-?")
+        .bind(CODE_TTL)
+        .execute(&store.db)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.verify("a", origin, &id, &code).await.unwrap(),
+        Verification::Invalid
+    ));
+}
+
+#[tokio::test]
+async fn same_origin_posts_require_browser_origin_even_with_correct_host() {
+    let dir = tempdir().unwrap();
+    let app = router(open(&dir.path().join("db")).await);
+    for origin in [None, Some("https://other.test")] {
+        let mut req = Request::post("/feedback/v1/projects/a/challenges")
+            .header("host", "app.test")
+            .header("content-type", "application/json");
+        if let Some(origin) = origin {
+            req = req.header("origin", origin);
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                req.body(Body::from(r#"{"email":"user@app.test"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
+async fn failed_receipt_enqueue_rolls_back_report_and_allows_retry() {
+    use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let visitor = Visitor {
+        project: "a".into(),
+        email: "one@app.test".into(),
+    };
+    let draft = || Submission::new(&visitor, "draft", "A report").unwrap();
+
+    sqlx::query(
+        "CREATE TRIGGER reject_mail BEFORE INSERT ON outbox
+                 BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END",
+    )
+    .execute(&store.db)
+    .await
+    .unwrap();
+    assert!(store.submit(draft()).await.is_err());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM reports")
+        .fetch_one(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    sqlx::query("DROP TRIGGER reject_mail")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let receipt = store.submit(draft()).await.unwrap();
+    assert!(matches!(receipt, SubmitResult::Accepted(_)));
+    assert_eq!(store.submit(draft()).await.unwrap(), receipt);
+    let inbox = Inbox::default();
+    assert!(deliver_next(&store, &inbox).await.unwrap());
+    assert!(!deliver_next(&store, &inbox).await.unwrap());
+}
+
+#[tokio::test]
+async fn different_visitors_and_projects_can_reuse_the_same_draft_key() {
+    use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+    use std::collections::HashSet;
+
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let mut ids = HashSet::new();
+    for (project, email) in [
+        ("a", "one@app.test"),
+        ("b", "one@app.test"),
+        ("a", "two@app.test"),
+    ] {
+        let visitor = Visitor {
+            project: project.into(),
+            email: email.into(),
+        };
+        let draft = Submission::new(&visitor, "same-key", "same comment").unwrap();
+        let SubmitResult::Accepted(id) = store.submit(draft).await.unwrap() else {
+            panic!("independent submission conflicted")
+        };
+        assert!(
+            ids.insert(id),
+            "independent visitors must receive distinct reports"
+        );
+    }
+}
+
+#[tokio::test]
+async fn expired_mail_is_removed_before_delivery() {
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    store
+        .challenge("a", "https://app.test", "expired@app.test")
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE outbox SET expires=0")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    store
+        .challenge("a", "https://app.test", "current@app.test")
+        .await
+        .unwrap()
+        .unwrap();
+    let inbox = Inbox::default();
+    assert!(deliver_next(&store, &inbox).await.unwrap());
+    assert!(!deliver_next(&store, &inbox).await.unwrap());
+    let mail = inbox.0.lock().unwrap();
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].to, "current@app.test");
+}
+
+#[tokio::test]
+async fn rejected_challenge_requests_return_contract_errors_without_queuing_mail() {
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let app = router(store.clone());
+    let oversized = json!({"email":"x".repeat(128 * 1024)}).to_string();
+    for (body, status) in [
+        ("{", StatusCode::BAD_REQUEST),
+        ("{}", StatusCode::UNPROCESSABLE_ENTITY),
+        (r#"{"email":"invalid"}"#, StatusCode::BAD_REQUEST),
+        (oversized.as_str(), StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let req = Request::post("/feedback/v1/projects/a/challenges")
+            .header("host", "app.test")
+            .header("origin", "https://app.test")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), status);
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"error":"invalid_request"})
+        );
+    }
+    let counts: (i64, i64) =
+        sqlx::query_as("SELECT (SELECT count(*) FROM challenges), (SELECT count(*) FROM outbox)")
+            .fetch_one(&store.db)
+            .await
+            .unwrap();
+    assert_eq!(counts, (0, 0));
+}
+
+#[tokio::test]
+async fn migrates_v01_receipts_and_private_links() {
+    use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+    use sqlx::{SqlitePool, migrate::Migrator, sqlite::SqliteConnectOptions};
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("legacy.sqlite");
+    let db = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&file)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let mut legacy: Migrator = sqlx::migrate!();
+    legacy.migrations = legacy.migrations[..1].to_vec().into();
+    legacy.run(&db).await.unwrap();
+    sqlx::query("INSERT INTO reports VALUES ('existing','a','one@app.test','draft','Original feedback',1,?,?)")
+        .bind(crate::secrets::hash("original-link")).bind(crate::store::now()+3600).execute(&db).await.unwrap();
+    db.close().await;
+    let store = open(&file).await;
+    let visitor = Visitor {
+        project: "a".into(),
+        email: "one@app.test".into(),
+    };
+    let result = store
+        .submit(Submission::new(&visitor, "draft", "Original feedback").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(result, SubmitResult::Accepted("existing".into()));
+    let (status, _, body) = request(
+        &router(store),
+        "/feedback/reports/original-link",
+        None,
+        "",
+        "app.test",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(body.contains("Original feedback"));
+    assert!(body.contains("Open"));
+}
+
+#[tokio::test]
+async fn tenant_scope_applies_to_messages_and_images_even_for_known_report_ids() {
+    use hintstitch_core::{Submission, SubmitResult, Visitor};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let v = Visitor {
+        project: "b".into(),
+        email: "v@app.test".into(),
+    };
+    let SubmitResult::Accepted(id) = store
+        .submit_with_capture(
+            Submission::new(&v, "draft", "Private comment").unwrap(),
+            "/checkout",
+            Some(b"stored image"),
+            None,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    sqlx::query("INSERT INTO members VALUES ('a','staff@app.test',1)")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions VALUES (?,'@team',?,'staff@app.test',?)")
+        .bind(crate::secrets::hash("staff"))
+        .bind(&store.team_origin)
+        .bind(crate::store::now() + 60)
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let app = router(store);
+    for p in ["a", "b"] {
+        for suffix in ["", "/image", "/messages"] {
+            let path = format!("/team/api/projects/{p}/reports/{id}{suffix}");
+            let body = (suffix == "/messages").then(|| json!({"body":"a reply","draft":"draft"}));
+            assert_eq!(
+                request(&app, &path, body, "hintstitch_team=staff", "team.localhost")
+                    .await
+                    .0,
+                404
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
+    use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let v = Visitor {
+        project: "a".into(),
+        email: "v@app.test".into(),
+    };
+    let SubmitResult::Accepted(id) = store
+        .submit(Submission::new(&v, "draft", "Original").unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    crate::workspace::bootstrap(&store, "staff@app.test")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions VALUES (?,'@team',?,'staff@app.test',?)")
+        .bind(crate::secrets::hash("staff"))
+        .bind(&store.team_origin)
+        .bind(crate::store::now() + 60)
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let app = router(store.clone());
+    let path = format!("/team/api/projects/a/reports/{id}/messages");
+    let send = || {
+        request(
+            &app,
+            &path,
+            Some(json!({"body":"Which browser?","draft":"reply-1"})),
+            "hintstitch_team=staff",
+            "team.localhost",
+        )
+    };
+    sqlx::query(
+        "CREATE TRIGGER fail BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'fail'); END",
+    )
+    .execute(&store.db)
+    .await
+    .unwrap();
+    assert_eq!(send().await.0, 500);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+        .fetch_one(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    sqlx::query("DROP TRIGGER fail")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(send(), send());
+    assert_eq!(first.0, 204);
+    assert_eq!(second.0, 204);
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM conversation_links),(SELECT count(*) FROM outbox)").fetch_one(&store.db).await.unwrap();
+    assert_eq!(counts, (1, 1, 2));
+}
+
+#[tokio::test]
+async fn element_only_report_compares_context_on_retry() {
+    use hintstitch_core::{Submission, SubmitResult, Visitor};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let visitor = Visitor {
+        project: "a".into(),
+        email: "reader@app.test".into(),
+    };
+    let draft = || Submission::with_attachment(&visitor, "draft", "", true).unwrap();
+    let context = r#"{"width":800,"height":600,"elements":[{"tag":"h1","note":"Check this heading","bounds":[10,20,60,30]}]}"#;
+    let accepted = store
+        .submit_with_capture(draft(), "/", None, Some(context))
+        .await
+        .unwrap();
+    assert!(matches!(accepted, SubmitResult::Accepted(_)));
+    assert_eq!(
+        store
+            .submit_with_capture(draft(), "/", None, Some(context))
+            .await
+            .unwrap(),
+        accepted
+    );
+    let changed = context.replace("heading", "title");
+    assert_eq!(
+        store
+            .submit_with_capture(draft(), "/", None, Some(&changed))
+            .await
+            .unwrap(),
+        SubmitResult::Conflict
+    );
+}
+
+#[tokio::test]
+async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
+    use axum::{Json, routing::post};
+    use hintstitch_core::{Submission, SubmitResult, Visitor};
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let requests = seen.clone();
+    let provider = Router::new().route(
+        "/api/chat",
+        post(move |Json(body): Json<Value>| {
+            let requests = requests.clone();
+            async move {
+                requests.lock().unwrap().push(body);
+                Json(json!({"message":{"content":"Which action did you expect?"}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let worker = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let dir = tempdir().unwrap();
+    let mut store = open(&dir.path().join("db")).await;
+    Arc::get_mut(&mut store).unwrap().ai_endpoint = Some(endpoint);
+    let owner = Visitor {
+        project: "a".into(),
+        email: "owner@app.test".into(),
+    };
+    let ctx = r#"{"width":100,"height":100,"elements":[{"tag":"button","note":"Missing","bounds":[2,6,20,10]}]}"#;
+    let SubmitResult::Accepted(report) = store
+        .submit_with_capture(
+            Submission::new(&owner, "draft", "Unexpected checkout").unwrap(),
+            "/checkout",
+            Some(b"png"),
+            Some(ctx),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    for (token, email) in [("owner", &owner.email[..]), ("other", "other@app.test")] {
+        sqlx::query("INSERT INTO sessions VALUES(?,'a','https://app.test',?,?)")
+            .bind(crate::secrets::hash(token))
+            .bind(email)
+            .bind(crate::store::now() + 600)
+            .execute(&store.db)
+            .await
+            .unwrap();
+    }
+    let app = router(store.clone());
+    let path = format!("/feedback/v1/projects/a/feedback/{report}/assistant");
+    let first = Some(json!({"turn":0,"body":"","locale":"en"}));
+    assert_eq!(
+        request(
+            &app,
+            &path,
+            first.clone(),
+            "hintstitch_session=other",
+            "app.test"
+        )
+        .await
+        .0,
+        404
+    );
+    let run = |body| request(&app, &path, body, "hintstitch_session=owner", "app.test");
+    let initial = run(first.clone()).await;
+    assert_eq!(initial.0, 200);
+    assert_eq!(run(first).await.2, initial.2);
+    let follow = Some(json!({"turn":1,"body":"Apply the discount"}));
+    let result = run(follow.clone()).await;
+    assert_eq!(result.0, 200);
+    assert_eq!(run(follow).await.2, result.2);
+    assert_eq!(
+        run(Some(json!({"turn":1,"body":"Another reply"}))).await.0,
+        409
+    );
+    let handoff = format!("/feedback/v1/projects/a/feedback/{report}/handoff");
+    let note = Some(json!({"turn":2,"body":"One last detail"}));
+    assert_eq!(
+        request(
+            &app,
+            &handoff,
+            note.clone(),
+            "hintstitch_session=other",
+            "app.test"
+        )
+        .await
+        .0,
+        404
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            request(
+                &app,
+                &handoff,
+                note.clone(),
+                "hintstitch_session=owner",
+                "app.test"
+            )
+            .await
+            .0,
+            204
+        );
+    }
+    assert_eq!(run(Some(json!({"turn":2,"body":"Continue"}))).await.0, 409);
+    let finalized: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE report=? AND author='handoff' ORDER BY id",
+    )
+    .bind(&report)
+    .fetch_all(&store.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        finalized,
+        ["One last detail", "Feedback finalized for the team."]
+    );
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let input = &requests[0]["messages"][1];
+    assert_eq!(input["images"][0], "cG5n");
+    assert!(input["content"].as_str().unwrap().contains("Missing"));
+    assert!(
+        input["content"]
+            .as_str()
+            .unwrap()
+            .contains("Unexpected checkout")
+    );
+    assert_eq!(requests[1]["messages"][2]["role"], "assistant");
+    assert_eq!(requests[1]["messages"][3]["content"], "Apply the discount");
+    worker.abort();
+}
+
+mod plugin;
+
+#[tokio::test]
+async fn managed_upstream_checks_proxy_credential_and_browser_origin() {
+    let dir = tempdir().unwrap();
+    let mut store = open(&dir.path().join("proxy.db")).await;
+    Arc::get_mut(&mut store).unwrap().proxy_key =
+        Some(store.secrets.verifier("customer-proxy", "proxy-key"));
+    let app = router(store);
+    for (key, origin, expected) in [
+        ("wrong", "https://app.test", StatusCode::FORBIDDEN),
+        ("proxy-key", "https://other.test", StatusCode::FORBIDDEN),
+        ("proxy-key", "https://app.test", StatusCode::ACCEPTED),
+    ] {
+        let req = Request::post("/feedback/v1/projects/a/challenges")
+            .header("host", "team.run.app")
+            .header("x-hintstitch-host", "app.test")
+            .header("x-hintstitch-key", key)
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"email":"tester@example.org"}"#))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
+    }
+}

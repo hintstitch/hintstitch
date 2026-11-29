@@ -1,0 +1,11 @@
+listen = "127.0.0.1:8080"
+database = "hintstitch.sqlite3"
+
+[projects]
+demo = "https://app.localhost"
+
+[smtp]
+host = "127.0.0.1"
+port = 1025
+from = "Hintstitch <feedback@example.org>"
+local_plaintext = true

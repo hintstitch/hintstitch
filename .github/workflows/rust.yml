@@ -1,0 +1,56 @@
+name: Rust
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: rust-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hintstitch
+      - uses: actions/checkout@v4
+        with:
+          repository: hintstitch/hintstitch-sdk
+          ref: ${{ vars.HINTSTITCH_SDK_REF || '376e3cc5f13e02943d0e7f5a1371a07754e26630' }}
+          token: ${{ secrets.HINTSTITCH_SDK_READ_TOKEN || github.token }}
+          path: hintstitch-sdk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker compose up -d --build server mailpit web && docker compose exec -T server start bootstrap-admin admin@example.org
+        working-directory: hintstitch
+      - run: npm ci && npx playwright install --with-deps chromium && npm run e2e
+        working-directory: hintstitch/apps/dashboard
+        env:
+          HINTSTITCH_RESTART_TEST: "1"
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: hintstitch
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:test-only@localhost:5432/hintstitch
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --features postgres --locked
+      - run: docker build -f deploy/cloud-run.Dockerfile -t hintstitch-cloud-run .

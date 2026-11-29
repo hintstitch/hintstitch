@@ -1,11 +1,71 @@
 openapi: 3.1.0
 info:
   title: Hintstitch browser API
-  version: 0.1.0
-  description: Design draft for email verification and text feedback.
+  version: 0.2.0
+  description: Email verification and text feedback. Requests use the configured project host. POST requests also require its HTTPS Origin header. Errors carry a JSON error code.
 servers:
   - url: /feedback/v1
 paths:
+  /projects/{projectId}/feedback/{report}/handoff:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - {in: path, name: report, required: true, schema: {type: string}}
+    post:
+      operationId: finalizeFeedback
+      description: Finalize the verified visitor’s report for team review and close its AI conversation. Human replies remain available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [turn, body]
+              properties:
+                turn: {type: integer, minimum: 0, maximum: 24}
+                body: {type: string, maxLength: 4096, description: Optional final note or pending visitor reply.}
+      responses:
+        '204': {description: Handoff committed or already completed.}
+        '401': {description: Visitor verification required.}
+        '404': {description: Unknown or inaccessible report.}
+  /projects/{projectId}/feedback/{report}/assistant:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - {in: path, name: report, required: true, schema: {type: string}}
+    post:
+      operationId: replyToAssistant
+      description: Requires the verified report owner's visitor cookie and project origin. Turn zero starts the AI review.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [turn, body]
+              properties:
+                turn: {type: integer, minimum: 0, maximum: 23}
+                body: {type: string, maxLength: 4096}
+                locale: {type: string, maxLength: 64}
+      responses:
+        '200':
+          description: Committed conversation in chronological order. Request application/x-ndjson via Accept for incremental replies. Replayed turns return the committed JSON snapshot.
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+                description: Each line is a JSON event. A delta carries text. A terminal done carries committed messages. An error or premature EOF requires retrying the same turn.
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind: {enum: [Visitor, AI]}
+                    body: {type: string}
+        '401': {description: Visitor verification required.}
+        '404': {description: Unknown or inaccessible report.}
+        '409': {description: Turn conflicts with the stored conversation.}
+        '429': {description: Assistant is busy.}
+        '503': {description: Model unavailable. Retry the turn.}
   /projects/{projectId}/challenges:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -21,6 +81,10 @@ paths:
               properties:
                 email: {type: string, format: email}
       responses:
+        '403':
+          description: Project host or Origin mismatch.
+        '404':
+          description: Unknown project.
         '202':
           description: Email challenge accepted for delivery.
           content:
@@ -31,7 +95,7 @@ paths:
                 properties:
                   challengeId: {type: string}
         '429':
-          description: Too many requests.
+          description: Challenge limit reached (one per minute and five per hour per project and address).
   /projects/{projectId}/sessions:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -46,8 +110,12 @@ paths:
               required: [challengeId, code]
               properties:
                 challengeId: {type: string}
-                code: {type: string}
+                code: {type: string, pattern: '^[0-9]{6}$'}
       responses:
+        '403':
+          description: Project host or Origin mismatch.
+        '404':
+          description: Unknown project.
         '204':
           description: The challenge was consumed and a visitor session established.
           headers:
@@ -63,6 +131,10 @@ paths:
       security:
         - visitor: []
       responses:
+        '403':
+          description: Project host or Origin mismatch.
+        '404':
+          description: Unknown project.
         '204':
           description: This visitor session is valid for this project.
         '401':
@@ -79,17 +151,30 @@ paths:
           in: header
           required: true
           description: Stable per draft. Scoped to the verified visitor and project.
-          schema: {type: string, minLength: 1}
+          schema: {type: string, minLength: 1, maxLength: 256, pattern: '^[!-~]+$'}
       requestBody:
         required: true
         content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [comment]
+              properties:
+                comment: {type: string, description: May be empty when a screenshot or element annotation is included.}
+                context: {type: string, description: "JSON-encoded viewport width and height in CSS pixels and up to 64 elements with tag, note and viewport bounds [left, top, width, height]."}
+                path: {type: string, maxLength: 2048, description: URL pathname without query or fragment.}
+                screenshot: {type: string, format: binary, description: Static PNG up to 4 MiB and four million pixels.}
           application/json:
             schema:
               type: object
               required: [comment]
               properties:
-                comment: {type: string, minLength: 1}
+                comment: {type: string, minLength: 1, description: Nonblank text up to 16384 UTF-8 bytes.}
       responses:
+        '403':
+          description: Project host or Origin mismatch.
+        '404':
+          description: Unknown project.
         '201':
           description: Report accepted. A retry returns the same receipt.
           content:

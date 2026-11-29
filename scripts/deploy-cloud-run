@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${PROJECT:?Set PROJECT to the Google Cloud project ID}"
+: "${REGION:?Set REGION, e.g. europe-west4}"
+: "${IMAGE:?Set IMAGE to the Artifact Registry image}"
+: "${INSTANCE_CONNECTION_NAME:?Set INSTANCE_CONNECTION_NAME to project:region:instance}"
+: "${RUNTIME_ACCOUNT:?Set RUNTIME_ACCOUNT to the service account email}"
+: "${HINTSTITCH_ADMIN_EMAIL:?Set the initial administrator email}"
+: "${HINTSTITCH_APP_ORIGIN:?Set the HTTPS origin of the React app}"
+: "${HINTSTITCH_PROJECT_ID:?Set the Hintstitch project ID}"
+: "${HINTSTITCH_SMTP_HOST:?Set the STARTTLS relay hostname}"
+: "${HINTSTITCH_SMTP_FROM:?Set the sender email}"
+SERVICE=${SERVICE:-hintstitch}
+SECRET_PREFIX=${SECRET_PREFIX:-$SERVICE}
+if [[ -z ${HINTSTITCH_TEAM_ORIGIN:-} ]]; then
+  project_number=$(gcloud projects describe "$PROJECT" --project="$PROJECT" --format='value(projectNumber)' --quiet)
+  HINTSTITCH_TEAM_ORIGIN="https://${SERVICE}-${project_number}.${REGION}.run.app"
+fi
+export HINTSTITCH_TEAM_ORIGIN HINTSTITCH_ADMIN_EMAIL HINTSTITCH_APP_ORIGIN HINTSTITCH_PROJECT_ID HINTSTITCH_SMTP_HOST HINTSTITCH_SMTP_FROM
+# JSON is also YAML and preserves commas and display names in environment values.
+env_file=$(mktemp)
+trap 'rm -f "$env_file"' EXIT
+python3 - "$env_file" <<'PY'
+import json, os, sys
+keys = ["TEAM_ORIGIN","ADMIN_EMAIL","APP_ORIGIN","PROJECT_ID","SMTP_HOST","SMTP_FROM",
+        "SMTP_PORT","SMTP_USER","OLLAMA_URL","AI_MODEL","CHATGPT_REDIRECT_URI"]
+with open(sys.argv[1], "w") as file:
+    json.dump({k:os.environ[k] for s in keys if (k := "HINTSTITCH_" + s) in os.environ},file)
+PY
+bindings="DATABASE_URL=${SECRET_PREFIX}-database:latest,HINTSTITCH_MASTER_KEY=${SECRET_PREFIX}-master:latest,HINTSTITCH_PROXY_KEY=${SECRET_PREFIX}-proxy:latest"
+if [[ -n ${HINTSTITCH_SMTP_USER:-} ]]; then bindings+=",HINTSTITCH_SMTP_PASSWORD=${SECRET_PREFIX}-smtp:latest"; fi
+if [[ -n ${CHATGPT_SECRET_NAME:-} ]]; then bindings+=",HINTSTITCH_CHATGPT_CLIENT_SECRET=${CHATGPT_SECRET_NAME}:latest"; fi
+access=--invoker-iam-check
+if [[ ${PUBLIC_ACCESS:-0} == 1 ]]; then access=--no-invoker-iam-check; fi
+gcloud run deploy "$SERVICE" --project="$PROJECT" --region="$REGION" --image="$IMAGE" \
+  --execution-environment=gen2 --service-account="$RUNTIME_ACCOUNT" --set-cloudsql-instances="$INSTANCE_CONNECTION_NAME" \
+  --env-vars-file="$env_file" --set-secrets="$bindings" "$access" --min=1 --max=1 \
+  --cpu=1 --memory=512Mi --no-cpu-throttling --timeout=300 --port=8080 --quiet
+printf 'Team dashboard: %s\n' "$HINTSTITCH_TEAM_ORIGIN"

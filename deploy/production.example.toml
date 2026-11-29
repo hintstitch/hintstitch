@@ -1,0 +1,8 @@
+listen = "0.0.0.0:8080"
+database = "/data/hintstitch.sqlite3"
+[projects]
+[smtp]
+host = "smtp.example.com"
+port = 587
+from = "Hintstitch <feedback@example.com>"
+username = "feedback@example.com"
