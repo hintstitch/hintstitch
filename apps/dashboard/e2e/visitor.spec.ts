@@ -450,5 +450,15 @@ test("selecting a live control pins it without activating it", async ({
     "button · Discount is missing.",
     "Page note · Updated page note",
   ]);
+  await page.setViewportSize({ width: 390, height: 480 });
+  const send = page.getByRole("button", { name: "Send feedback", exact: true });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  const initial = await send.boundingBox();
+  const scrolled = await page.locator(".review-content").evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+  expect(await send.boundingBox()).toEqual(initial);
   await expect(page.getByLabel("General comment")).toHaveValue("");
 });
