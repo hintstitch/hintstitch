@@ -346,6 +346,11 @@ test("expired visitor session preserves the frozen draft across verification", a
     } else if (request.url().endsWith("/assistant")) {
       aiCalls++;
       const { turn, body } = request.postDataJSON();
+      const activity = page.getByRole("status");
+      await expect(activity).toContainText(
+        turn === 0 ? "Reviewing your feedback" : "Preparing a reply",
+      );
+      await expect(activity.locator(".typing-dots")).toBeVisible();
       if (aiCalls === 1) await route.fulfill({ status: 503 });
       else {
         const history = [{ kind: "AI", body: "What happened after checkout?" }];
@@ -435,6 +440,7 @@ test("expired visitor session preserves the frozen draft across verification", a
   await expect(page.getByRole("log")).toContainText(
     "The confirmation was missing.",
   );
+  await expect(page.getByRole("status")).toHaveCount(0);
   expect(aiCalls).toBe(3);
   expect(submissions).toHaveLength(2);
   expect(submissions[0]).toEqual(submissions[1]);
