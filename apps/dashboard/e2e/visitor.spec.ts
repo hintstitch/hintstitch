@@ -638,13 +638,13 @@ test("streaming follows the latest text and preserves a visitor's reading positi
   await expect.poll(gap).toBeGreaterThan(100);
   const jump = page.getByRole("button", { name: "Jump to latest reply" });
   await expect(jump).toBeVisible();
-  await expect(jump).not.toHaveAttribute("data-writing", "");
+  await expect(jump).not.toHaveAttribute("data-unread", "");
   const paused = await position();
   await chunk("Reading above\n");
   await expect(jump).toHaveAccessibleDescription(
-    "Hintstitch AI is writing below",
+    "Unread reply text below",
   );
-  await expect(jump).toHaveAttribute("data-writing", "");
+  await expect(jump).toHaveAttribute("data-unread", "");
   expect(await position()).toBe(paused);
   await jump.click();
   await expect(jump).toBeHidden();
@@ -653,15 +653,22 @@ test("streaming follows the latest text and preserves a visitor's reading positi
   expect(await gap()).toBeLessThanOrEqual(1);
   await page.mouse.wheel(0, -180);
   await expect.poll(gap).toBeGreaterThan(100);
-  await expect(jump).not.toHaveAttribute("data-writing", "");
+  await expect(jump).not.toHaveAttribute("data-unread", "");
   await chunk("Last words");
-  await expect(jump).toHaveAttribute("data-writing", "");
+  await expect(jump).toHaveAttribute("data-unread", "");
   const beforeCompletion = await position();
   await page.evaluate(() => window.dispatchEvent(new Event("test-chat-done")));
   await expect(page.getByLabel("Your reply")).toBeVisible();
   expect(await position()).toBe(beforeCompletion);
   await expect(jump).toBeVisible();
-  await expect(jump).not.toHaveAttribute("data-writing", "");
+  await expect(jump).toHaveAttribute("data-unread", "");
+  await expect(jump).toHaveAccessibleDescription("Unread reply text below");
+  await log.hover();
+  await page.mouse.wheel(0, 2000);
+  await expect(jump).toBeHidden();
+  await page.mouse.wheel(0, -180);
+  await expect(jump).toBeVisible();
+  await expect(jump).not.toHaveAttribute("data-unread", "");
   await jump.press("Enter");
   await expect.poll(gap).toBeLessThanOrEqual(1);
   await expect(jump).toBeHidden();
