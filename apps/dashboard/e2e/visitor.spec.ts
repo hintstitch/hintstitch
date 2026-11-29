@@ -234,6 +234,7 @@ test("verified visitor and invited teammate complete a private conversation", as
     });
   }
   await teammate.setViewportSize({ width: 390, height: 780 });
+  await teammate.reload();
   await teammate.getByRole("button", { name: new RegExp(comment) }).click();
   await expect(
     teammate.getByRole("button", { name: "Inbox", exact: true }).last(),
