@@ -15,6 +15,6 @@ Team access is separate and requires project permissions. A personal email link 
 
 ## Runnable workflow
 
-A bootstrapped administrator creates an HTTPS project and invites team members through the dashboard. The browser widget captures the visible viewport only after a visitor requests it. The renderer masks form fields, editable content, embedded surfaces and elements marked private before the visitor reviews the PNG. The draft stays in memory and the visitor can remove the image or draw on it before submission.
+A bootstrapped administrator creates an HTTPS project and invites team members through the dashboard. Selecting an element, starting a drawing or opening a new comment automatically captures the visible viewport. The pen draws directly on the masked image at viewport size, with a color picker in the toolbar. The renderer masks form fields, editable content, embedded surfaces and elements marked private before the visitor reviews the PNG. The draft stays in memory and the visitor can remove the image or draw on it before submission.
 
 Team members can read screenshots, change the report between Open, In progress and Resolved, and reply from the inbox. Each team reply emails a private link. The visitor can read the conversation and respond using that link. The current capture workflow and HTTP contract cover still images. Session recording and agent clarification remain future product work.

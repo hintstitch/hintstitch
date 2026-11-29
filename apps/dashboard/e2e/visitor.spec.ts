@@ -118,12 +118,12 @@ test("verified visitor and invited teammate complete a private conversation", as
       callback(null);
     };
   });
-  await customer.getByRole("button", { name: "Capture viewport" }).click();
+  await customer.getByRole("button", { name: "Comment", exact: true }).click();
   await expect(customer.getByRole("alert")).toContainText(
     "still send a text report",
   );
   await customer.getByRole("button", { name: "Back to tools" }).click();
-  await customer.getByRole("button", { name: "Capture viewport" }).click();
+  await customer.getByRole("button", { name: "Comment", exact: true }).click();
   const preview = customer.getByAltText("Screenshot preview");
   await expect(preview).toBeVisible();
   const bytes = await preview.evaluate(async (img: HTMLImageElement) =>
@@ -153,14 +153,29 @@ test("verified visitor and invited teammate complete a private conversation", as
     (Math.round(heading.y) * markedPng.width +
       Math.round(heading.x + heading.width / 2));
   expect([...markedPng.data.subarray(edge, edge + 3)]).toEqual([244, 105, 33]);
-  const box = (await preview.boundingBox())!;
-  await customer.mouse.move(box.x + 20, box.y + 20);
+  await customer.getByRole("button", { name: "Back to tools" }).click();
+  await customer.getByRole("button", { name: "Draw", exact: true }).click();
+  const surface = customer.getByLabel("Draw on screenshot");
+  await expect(surface).toBeVisible();
+  await customer.getByLabel("Pen color").fill("#00ff00");
+  await customer.mouse.move(30, 40);
   await customer.mouse.down();
-  await customer.mouse.move(box.x + 70, box.y + 40, { steps: 5 });
+  await customer.mouse.move(100, 40, { steps: 8 });
   await customer.mouse.up();
-  await expect(
-    customer.getByRole("button", { name: "Undo", exact: true }),
-  ).toBeEnabled();
+  await customer.getByRole("button", { name: "Comment", exact: true }).click();
+  const annotated = PNG.sync.read(
+    Buffer.from(
+      await preview.evaluate(async (img: HTMLImageElement) =>
+        Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())),
+      ),
+    ),
+  );
+  expect([
+    ...annotated.data.subarray(
+      4 * (40 * annotated.width + 65),
+      4 * (40 * annotated.width + 65) + 3,
+    ),
+  ]).toEqual([0, 255, 0]);
   const comment = "Save button disappears on mobile " + stamp;
   await customer
     .getByRole("textbox", { name: "Comment", exact: true })
@@ -302,9 +317,9 @@ test("expired visitor session preserves the frozen draft across verification", a
     .getByRole("toolbar")
     .getByRole("button", { name: "Comment" })
     .click();
-  await expect(page.getByRole("textbox", { name:"Comment", exact: true })).toHaveValue(
-    "Keep this exact comment.",
-  );
+  await expect(
+    page.getByRole("textbox", { name: "Comment", exact: true }),
+  ).toHaveValue("Keep this exact comment.");
   await page.getByRole("button", { name: "Send feedback" }).click();
   await page.getByLabel("Email address").fill("visitor@example.org");
   await page.getByRole("button", { name: "Email me a code" }).click();
@@ -343,10 +358,9 @@ test("expired visitor session preserves the frozen draft across verification", a
     .getByRole("toolbar")
     .getByRole("button", { name: "Comment" })
     .click();
-  await expect(page.getByRole("textbox", { name:"Comment", exact: true })).toHaveAttribute(
-    "readonly",
-    "",
-  );
+  await expect(
+    page.getByRole("textbox", { name: "Comment", exact: true }),
+  ).toHaveAttribute("readonly", "");
   await page.getByRole("button", { name: "Retry submission" }).click();
   await expect(page.getByText("Feedback received")).toBeVisible();
   expect(submissions).toHaveLength(2);
