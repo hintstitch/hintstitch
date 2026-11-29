@@ -130,11 +130,26 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.getByRole("button", { name: "Select element" }).click();
   await customer.getByRole("heading", { name: "Checkout" }).click();
   await expect(preview).toBeVisible();
+  const heading = (await customer
+    .getByRole("heading", { name: "Checkout" })
+    .boundingBox())!;
+  const marked = await preview.evaluate(async (img: HTMLImageElement) =>
+    Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())),
+  );
+  const markedPng = PNG.sync.read(Buffer.from(marked));
+  const edge =
+    4 *
+    (Math.round(heading.y) * markedPng.width +
+      Math.round(heading.x + heading.width / 2));
+  expect([...markedPng.data.subarray(edge, edge + 3)]).toEqual([244, 105, 33]);
   const box = (await preview.boundingBox())!;
   await customer.mouse.move(box.x + 20, box.y + 20);
   await customer.mouse.down();
   await customer.mouse.move(box.x + 70, box.y + 40, { steps: 5 });
   await customer.mouse.up();
+  await expect(
+    customer.getByRole("button", { name: "Undo", exact: true }),
+  ).toBeEnabled();
   const comment = "Save button disappears on mobile " + stamp;
   await customer.getByLabel("Comment", { exact: true }).fill(comment);
   if (process.env.HINTSTITCH_PREVIEW_DIR) {
