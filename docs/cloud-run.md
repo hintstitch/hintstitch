@@ -23,43 +23,27 @@ export HINTSTITCH_SMTP_USER=feedback@company.example
 export HINTSTITCH_SMTP_FROM=feedback@company.example
 ```
 
-## 2. Prepare infrastructure once
+## 2. Provision and deploy
 
-For an existing PostgreSQL database, grant the application's database role permission to create and migrate tables in its own database and skip the instance creation below. Use a dedicated database for each Hintstitch installation.
+Enable the listed APIs once in the target project. Then run the setup helper. It creates the dedicated service account, Artifact Registry repository, small PostgreSQL instance, database and credentials. It grants Cloud SQL access to the runtime account and Secret Manager access on the individual secrets. If SMTP authentication is configured it prompts for the relay password. Existing secrets are reused on retries.
 
 ```bash
 gcloud services enable run.googleapis.com sqladmin.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com secretmanager.googleapis.com iam.googleapis.com --project="$PROJECT"
-gcloud artifacts repositories create "$SERVICE" --repository-format=docker --location="$REGION" --project="$PROJECT"
-gcloud iam service-accounts create "$SERVICE" --project="$PROJECT"
-gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$RUNTIME_ACCOUNT" --role=roles/cloudsql.client --condition=None
-gcloud sql instances create "$SERVICE" --project="$PROJECT" --region="$REGION" --database-version=POSTGRES_16 --edition=ENTERPRISE --tier=db-f1-micro --availability-type=zonal --storage-size=10GB
-gcloud sql databases create hintstitch --instance="$SERVICE" --project="$PROJECT"
+PUBLIC_ACCESS=1 ./scripts/setup-cloud-run
 ```
 
-Generate a dedicated database password and create the secrets once. The commands below keep the password out of shell history. Secret versions must remain available across deployments. Keep a recoverable copy of the master key with your database backups. Replacing the master key invalidates existing email challenges and encrypted outbound mail.
+Choose a fresh service/resource name for a new installation. Keep the same name when rerunning setup. The initial compile and Cloud SQL provisioning can take several minutes. The smallest shared-core tier is intended for pilots. Keep the database backups and master key recoverable together.
 
-```bash
-umask 077
-secret_dir=$(mktemp -d)
-openssl rand -hex 32 | tr -d '\n' > "$secret_dir/password"
-printf '{"--password":"%s"}' "$(cat "$secret_dir/password")" > "$secret_dir/db-flags.json"
-gcloud sql users create hintstitch --instance="$SERVICE" --project="$PROJECT" --flags-file="$secret_dir/db-flags.json"
-printf 'postgresql://hintstitch:%s@localhost/hintstitch?host=/cloudsql/%s' "$(cat "$secret_dir/password")" "$INSTANCE_CONNECTION_NAME" > "$secret_dir/database"
-openssl rand -base64 32 | tr -d '\n' > "$secret_dir/master"
-openssl rand -hex 32 | tr -d '\n' > "$secret_dir/proxy"
-read -rs -p 'SMTP password: ' smtp_password; echo
-printf %s "$smtp_password" > "$secret_dir/smtp"
-unset smtp_password
-for name in database master proxy smtp; do
-  gcloud secrets create "$SECRET_PREFIX-$name" --data-file="$secret_dir/$name" --replication-policy=automatic --project="$PROJECT"
-  gcloud secrets add-iam-policy-binding "$SECRET_PREFIX-$name" --member="serviceAccount:$RUNTIME_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT"
-done
-rm -r "$secret_dir"
-```
+For an **existing infrastructure** deployment, provide the runtime account, Cloud SQL connection name and image using the exports above. The database role needs permission to run migrations in its dedicated database. The runtime account needs Cloud SQL Client plus Secret Accessor on the following secrets.
 
-The secret named `$SECRET_PREFIX-proxy` also goes on the customer app's reverse proxy. Set it as a server-side secret in that app's deployment.
+| Secret suffix under `$SECRET_PREFIX-` | Value |
+| --- | --- |
+| `database` | SQLx URL such as `postgresql://hintstitch:PASSWORD@localhost/hintstitch?host=/cloudsql/PROJECT:REGION:INSTANCE` with the password URL-encoded |
+| `master` | Base64 of 32 random bytes, with no trailing newline |
+| `proxy` | Random secret shared with your customer application's server-side proxy |
+| `smtp` | Relay password, required when `HINTSTITCH_SMTP_USER` is set |
 
-## 3. Build and deploy
+To rebuild and deploy only the service:
 
 ```bash
 gcloud builds submit . --config=deploy/cloudbuild.yaml --substitutions="_IMAGE=$IMAGE" --project="$PROJECT" --region="$REGION"
@@ -72,7 +56,7 @@ The build uses the pinned SDK release and the dashboard lockfile. The build acco
 
 For AI follow-ups, set `HINTSTITCH_OLLAMA_URL` to a vision-capable Ollama service reachable from Cloud Run and `HINTSTITCH_AI_MODEL` to the installed model (default `gemma3:4b`). This deployment does not provision model inference. The widget supports finishing the report when the model is unavailable. To connect assistants to finalized reports, follow the [plugin guide](plugin.md).
 
-## 4. Connect and verify
+## 3. Connect and verify
 
 Follow [Add feedback to React](react.md) to install the SDK and configure your app's same-origin proxy. Submit feedback, finalize it and check the team inbox. Deploy a new revision with the same database and secrets, then reopen the report and its screenshot. Cloud Run local files are disposable. The database and master key are required for recovery.
 
