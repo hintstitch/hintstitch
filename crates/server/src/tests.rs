@@ -478,6 +478,7 @@ async fn tenant_scope_applies_to_messages_and_images_even_for_known_report_ids()
             Submission::new(&v, "draft", "Private comment").unwrap(),
             "/checkout",
             Some(b"stored image"),
+            None,
         )
         .await
         .unwrap()
@@ -568,4 +569,37 @@ async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
     assert_eq!(second.0, 204);
     let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM conversation_links),(SELECT count(*) FROM outbox)").fetch_one(&store.db).await.unwrap();
     assert_eq!(counts, (1, 1, 2));
+}
+
+#[tokio::test]
+async fn element_only_report_compares_context_on_retry() {
+    use hintstitch_core::{Submission, SubmitResult, Visitor};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let visitor = Visitor {
+        project: "a".into(),
+        email: "reader@app.test".into(),
+    };
+    let draft = || Submission::with_attachment(&visitor, "draft", "", true).unwrap();
+    let context = r#"{"width":800,"height":600,"elements":[{"tag":"h1","note":"Check this heading","bounds":[10,20,60,30]}]}"#;
+    let accepted = store
+        .submit_with_capture(draft(), "/", None, Some(context))
+        .await
+        .unwrap();
+    assert!(matches!(accepted, SubmitResult::Accepted(_)));
+    assert_eq!(
+        store
+            .submit_with_capture(draft(), "/", None, Some(context))
+            .await
+            .unwrap(),
+        accepted
+    );
+    let changed = context.replace("heading", "title");
+    assert_eq!(
+        store
+            .submit_with_capture(draft(), "/", None, Some(&changed))
+            .await
+            .unwrap(),
+        SubmitResult::Conflict
+    );
 }

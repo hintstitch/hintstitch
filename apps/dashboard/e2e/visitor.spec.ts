@@ -109,7 +109,7 @@ test("verified visitor and invited teammate complete a private conversation", as
     customer.getByRole("toolbar", { name: "Feedback tools" }),
   ).toBeVisible();
   await expect(
-    customer.getByRole("textbox", { name: "Comment", exact: true }),
+    customer.getByRole("textbox", { name: "General comment", exact: true }),
   ).toHaveCount(0);
   await customer.evaluate(() => {
     const original = HTMLCanvasElement.prototype.toBlob;
@@ -118,12 +118,16 @@ test("verified visitor and invited teammate complete a private conversation", as
       callback(null);
     };
   });
-  await customer.getByRole("button", { name: "Comment", exact: true }).click();
+  await customer
+    .getByRole("button", { name: "Review issue", exact: true })
+    .click();
   await expect(customer.getByRole("alert")).toContainText(
     "still send a text report",
   );
   await customer.getByRole("button", { name: "Back to tools" }).click();
-  await customer.getByRole("button", { name: "Comment", exact: true }).click();
+  await customer
+    .getByRole("button", { name: "Review issue", exact: true })
+    .click();
   const preview = customer.getByAltText("Screenshot preview");
   await expect(preview).toBeVisible();
   const bytes = await preview.evaluate(async (img: HTMLImageElement) =>
@@ -140,6 +144,14 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.getByRole("button", { name: "Back to tools" }).click();
   await customer.getByRole("button", { name: "Select element" }).click();
   await customer.getByRole("heading", { name: "Checkout" }).click();
+  await expect(customer.getByRole("toolbar")).toBeVisible();
+  await expect(customer.locator(".page-marks rect")).toHaveCount(1);
+  await customer.getByRole("button", { name: "Comment", exact: true }).click();
+  await customer.getByRole("heading", { name: "Checkout" }).click();
+  await customer.getByLabel("Element comment").fill("Check this heading.");
+  await customer.getByRole("button", { name: "Done", exact: true }).click();
+  await customer.getByRole("button", { name: "Review issue" }).click();
+  await expect(customer.getByText("h1 · Check this heading.")).toBeVisible();
   await expect(preview).toBeVisible();
   const heading = (await customer
     .getByRole("heading", { name: "Checkout" })
@@ -162,7 +174,9 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.mouse.down();
   await customer.mouse.move(100, 40, { steps: 8 });
   await customer.mouse.up();
-  await customer.getByRole("button", { name: "Comment", exact: true }).click();
+  await customer
+    .getByRole("button", { name: "Review issue", exact: true })
+    .click();
   const annotated = PNG.sync.read(
     Buffer.from(
       await preview.evaluate(async (img: HTMLImageElement) =>
@@ -178,7 +192,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   ]).toEqual([0, 255, 0]);
   const comment = "Save button disappears on mobile " + stamp;
   await customer
-    .getByRole("textbox", { name: "Comment", exact: true })
+    .getByRole("textbox", { name: "General comment", exact: true })
     .fill(comment);
   if (process.env.HINTSTITCH_PREVIEW_DIR) {
     await mkdir(process.env.HINTSTITCH_PREVIEW_DIR, { recursive: true });
@@ -206,6 +220,9 @@ test("verified visitor and invited teammate complete a private conversation", as
   await expect(
     teammate.getByAltText("Submitted viewport screenshot"),
   ).toBeVisible();
+  await expect(
+    teammate.getByText("Check this heading.", { exact: false }),
+  ).toBeVisible();
   await teammate.getByLabel("Report status").selectOption("In progress");
   await teammate
     .getByPlaceholder("Write a reply…")
@@ -219,6 +236,9 @@ test("verified visitor and invited teammate complete a private conversation", as
     viewport: { width: 390, height: 780 },
   });
   await reader.goto(followup);
+  await expect(
+    reader.getByText("Check this heading.", { exact: false }),
+  ).toBeVisible();
   await expect(reader.getByText("Which browser did you use?")).toBeVisible();
   await reader.getByLabel("Your reply").fill("Mobile Safari.");
   await reader.getByRole("button", { name: "Send reply" }).click();
@@ -306,19 +326,19 @@ test("expired visitor session preserves the frozen draft across verification", a
   await page.getByRole("button", { name: "Give feedback" }).click();
   await page
     .getByRole("toolbar")
-    .getByRole("button", { name: "Comment" })
+    .getByRole("button", { name: "Review issue" })
     .click();
   await page
-    .getByLabel("Comment", { exact: true })
+    .getByLabel("General comment", { exact: true })
     .fill("Keep this exact comment.");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Give feedback" }).click();
   await page
     .getByRole("toolbar")
-    .getByRole("button", { name: "Comment" })
+    .getByRole("button", { name: "Review issue" })
     .click();
   await expect(
-    page.getByRole("textbox", { name: "Comment", exact: true }),
+    page.getByRole("textbox", { name: "General comment", exact: true }),
   ).toHaveValue("Keep this exact comment.");
   await page.getByRole("button", { name: "Send feedback" }).click();
   await page.getByLabel("Email address").fill("visitor@example.org");
@@ -356,10 +376,10 @@ test("expired visitor session preserves the frozen draft across verification", a
   await page.getByRole("button", { name: "Verify code" }).click();
   await page
     .getByRole("toolbar")
-    .getByRole("button", { name: "Comment" })
+    .getByRole("button", { name: "Review issue" })
     .click();
   await expect(
-    page.getByRole("textbox", { name: "Comment", exact: true }),
+    page.getByRole("textbox", { name: "General comment", exact: true }),
   ).toHaveAttribute("readonly", "");
   await page.getByRole("button", { name: "Retry submission" }).click();
   await expect(page.getByText("Feedback received")).toBeVisible();
@@ -399,4 +419,40 @@ test("toolbar replaces its launcher and grows left from the same corner", async 
   await toolbar.getByRole("button", { name: "Close feedback" }).click();
   await expect(launcher).toBeVisible();
   await expect(launcher).toBeFocused();
+});
+
+test("selecting a live control pins it without activating it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.route("**/projects/atlas/sessions", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.goto(demo);
+  await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.textContent = "Apply discount";
+    button.style.cssText = "position:fixed;inset:8px auto auto 8px";
+    for (const type of ["pointerdown", "click"])
+      button.addEventListener(type, () => (button.dataset.activated = "yes"));
+    document.body.append(button);
+  });
+  await page.getByRole("button", { name: "Give feedback" }).click();
+  const target = page.getByRole("button", { name: "Apply discount" });
+  await page.getByRole("button", { name: "Select element" }).click();
+  await target.hover();
+  await expect(page.locator(".page-marks rect")).toHaveCount(1);
+  await target.click();
+  await expect(target).not.toHaveAttribute("data-activated", "yes");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  await target.click();
+  await page.getByLabel("Element comment").fill("Discount is missing.");
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Review issue" }).click();
+  await expect(page.getByAltText("Screenshot preview")).toBeVisible();
+  await expect(page.getByRole("listitem")).toHaveText([
+    "button · Discount is missing.",
+  ]);
+  await expect(page.getByLabel("General comment")).toHaveValue("");
 });

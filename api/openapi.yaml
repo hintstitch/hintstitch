@@ -100,7 +100,8 @@ paths:
               type: object
               required: [comment]
               properties:
-                comment: {type: string, minLength: 1}
+                comment: {type: string, description: May be empty when a screenshot or element annotation is included.}
+                context: {type: string, description: "JSON-encoded viewport width and height in CSS pixels and up to 64 elements with tag, note and viewport bounds [left, top, width, height]."}
                 path: {type: string, maxLength: 2048, description: URL pathname without query or fragment.}
                 screenshot: {type: string, format: binary, description: Static PNG up to 4 MiB and four million pixels.}
           application/json:

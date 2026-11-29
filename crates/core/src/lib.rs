@@ -28,7 +28,16 @@ impl<'a> Submission<'a> {
         key: &'a str,
         comment: &'a str,
     ) -> Result<Self, InvalidSubmission> {
-        if comment.trim().is_empty() || comment.len() > 16 * 1024 {
+        Self::with_attachment(visitor, key, comment, false)
+    }
+
+    pub fn with_attachment(
+        visitor: &'a Visitor,
+        key: &'a str,
+        comment: &'a str,
+        has_evidence: bool,
+    ) -> Result<Self, InvalidSubmission> {
+        if (!has_evidence && comment.trim().is_empty()) || comment.len() > 16 * 1024 {
             return Err(InvalidSubmission::Comment);
         }
         if key.is_empty() || key.len() > 256 || !key.bytes().all(|b| b.is_ascii_graphic()) {

@@ -184,7 +184,7 @@ impl Store {
 impl FeedbackStore for Store {
     type Error = anyhow::Error;
     async fn submit(&self, submission: Submission<'_>) -> Result<SubmitResult> {
-        self.submit_with_capture(submission, "", None).await
+        self.submit_with_capture(submission, "", None, None).await
     }
 }
 impl Store {
@@ -193,19 +193,24 @@ impl Store {
         submission: Submission<'_>,
         path: &str,
         png: Option<&[u8]>,
+        context: Option<&str>,
     ) -> Result<SubmitResult> {
         let visitor = submission.visitor;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let previous: Option<(String, String, String, Option<Vec<u8>>)> = sqlx::query_as(
-            "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id) FROM reports WHERE project=? AND email=? AND submission_key=?",
+        type StoredCapture = (String, String, String, Option<Vec<u8>>, Option<String>);
+        let previous: Option<StoredCapture> = sqlx::query_as(
+            "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id),context FROM reports WHERE project=? AND email=? AND submission_key=?",
         )
         .bind(&visitor.project)
         .bind(&visitor.email)
         .bind(submission.key())
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some((id, comment, saved_path, saved_png)) = previous {
-            if path != saved_path || png != saved_png.as_deref() {
+        if let Some((id, comment, saved_path, saved_png, saved_context)) = previous {
+            if context != saved_context.as_deref()
+                || path != saved_path
+                || png != saved_png.as_deref()
+            {
                 return Ok(SubmitResult::Conflict);
             }
             return Ok(submission.replay(&comment, id));
@@ -217,8 +222,8 @@ impl Store {
             .bind(&visitor.project)
             .fetch_one(&mut *tx)
             .await?;
-        let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         sqlx::query(insert)
             .bind(&id)
             .bind(&visitor.project)
@@ -229,6 +234,7 @@ impl Store {
             .bind(secrets::hash(&token))
             .bind(time + MONTH)
             .bind(path)
+            .bind(context)
             .execute(&mut *tx)
             .await?;
         if let Some(bytes) = png {

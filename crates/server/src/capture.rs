@@ -1,11 +1,29 @@
 use crate::http::{Error, Feedback, INVALID};
 use axum::extract::{FromRequest, Multipart, Request};
 
-pub async fn parse(req: Request) -> Result<(Feedback, String, Option<Vec<u8>>), Error> {
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Context {
+    pub width: u32,
+    pub height: u32,
+    pub elements: Vec<Element>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Element {
+    pub tag: String,
+    pub note: String,
+    pub bounds: [i32; 4],
+}
+
+pub async fn parse(
+    req: Request,
+) -> Result<(Feedback, String, Option<Vec<u8>>, Option<Context>), Error> {
     let mut form = Multipart::from_request(req, &())
         .await
         .map_err(|_| INVALID)?;
     let (mut comment, mut path, mut png) = (None, None, None);
+    let mut context = None;
     while let Some(field) = form
         .next_field()
         .await
@@ -25,6 +43,27 @@ pub async fn parse(req: Request) -> Result<(Feedback, String, Option<Vec<u8>>), 
                     return Err(INVALID);
                 }
                 path = Some(value);
+            }
+            Some("context") if context.is_none() => {
+                let bytes = field.bytes().await.map_err(|_| INVALID)?;
+                if bytes.len() > 512 * 1024 {
+                    return Err(INVALID);
+                }
+                let value: Context = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+                if value.width == 0
+                    || value.height == 0
+                    || value.elements.len() > 64
+                    || value.elements.iter().any(|e| {
+                        e.tag.is_empty()
+                            || e.tag.len() > 64
+                            || e.note.chars().count() > 1024
+                            || e.bounds[2] < 0
+                            || e.bounds[3] < 0
+                    })
+                {
+                    return Err(INVALID);
+                }
+                context = Some(value);
             }
             Some("screenshot") if png.is_none() => {
                 let bytes = field
@@ -49,6 +88,7 @@ pub async fn parse(req: Request) -> Result<(Feedback, String, Option<Vec<u8>>), 
         },
         path.unwrap_or_default(),
         png,
+        context,
     ))
 }
 

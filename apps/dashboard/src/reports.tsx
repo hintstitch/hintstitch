@@ -26,7 +26,7 @@ function Conversation({ path, back }: { path: string; back: () => void }) {
   });
   if (thread.error) return <ErrorLine error={thread.error} />;
   if (!thread.data) return <p className="empty">Loading conversation…</p>;
-  const { report: r, messages } = thread.data;
+  const { report: r, messages, context } = thread.data;
   return (
     <article className="conversation">
       <Button className="back" variant="ghost" onClick={back}>
@@ -35,7 +35,7 @@ function Conversation({ path, back }: { path: string; back: () => void }) {
       </Button>
       <header>
         <div>
-          <h2>{r.comment.split("\n")[0]}</h2>
+          <h2>{r.comment.split("\n")[0] || "Annotated feedback"}</h2>
           <small>
             {r.path || "Feedback"} · {date(r.created)}
           </small>
@@ -71,9 +71,25 @@ function Conversation({ path, back }: { path: string; back: () => void }) {
           />
         </figure>
       )}
+      {context && (
+        <section aria-label="Capture details">
+          <small>
+            {context.width} × {context.height} px
+          </small>
+          <ol>
+            {context.elements.map((e, i) => (
+              <li key={i}>
+                <code>{e.tag}</code> {e.note}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
       <div className="timeline">
         {[
-          { kind: "Visitor", body: r.comment, created: r.created },
+          ...(r.comment
+            ? [{ kind: "Visitor", body: r.comment, created: r.created }]
+            : []),
           ...messages,
         ].map((m, i) => (
           <section key={i}>
@@ -148,7 +164,7 @@ export function Reports({ project }: { project: string }) {
               setMobileDetail(true);
             }}
           >
-            <b>{r.comment}</b>
+            <b>{r.comment || "Annotated feedback"}</b>
             <small>{date(r.created)}</small>
             <span>
               <MessageSquare size={13} />

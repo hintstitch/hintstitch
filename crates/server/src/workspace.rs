@@ -355,10 +355,24 @@ async fn conversation(s: &Store, p: &str, r: &str) -> Api<(Report, Vec<Message>)
             .map_err(internal)?;
     Ok((report, messages))
 }
+async fn report_context(s: &Store, p: &str, r: &str) -> Api<Option<crate::capture::Context>> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT context FROM reports WHERE project=? AND id=?")
+            .bind(p)
+            .bind(r)
+            .fetch_one(&s.db)
+            .await
+            .map_err(internal)?;
+    raw.map(|s| serde_json::from_str(&s))
+        .transpose()
+        .map_err(internal)
+}
 async fn detail(State(s): App, t: Team, Path((p, r)): Path<(String, String)>) -> Api<Json<Value>> {
     t.project(&s, &p).await?;
     let (report, messages) = conversation(&s, &p, &r).await?;
-    Ok(Json(json!({ "report":report,"messages":messages })))
+    Ok(Json(
+        json!({ "report":report,"messages":messages,"context":report_context(&s,&p,&r).await? }),
+    ))
 }
 #[derive(Deserialize)]
 struct Status {
@@ -568,6 +582,17 @@ async fn public_report(
             escape(&m.body)
         ));
     }
+    let mut annotations = String::new();
+    if let Some(context) = report_context(&s, &p, &r).await? {
+        annotations.push_str(&format!(
+            "<small>{} × {} px</small><ol>",
+            context.width, context.height
+        ));
+        for e in context.elements {
+            annotations.push_str(&format!("<li>{} {}</li>", escape(&e.tag), escape(&e.note)));
+        }
+        annotations.push_str("</ol>");
+    }
     let picture = if report.image {
         format!("<img alt='Submitted screenshot' src='/feedback/reports/{token}/image'>")
     } else {
@@ -581,7 +606,7 @@ async fn public_report(
     let signature =
         URL_SAFE_NO_PAD.encode(s.secrets.verifier(&format!("report-form/{token}"), &draft));
     let html = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Your feedback · Hintstitch</title><style>body{{font:16px/1.5 system-ui;color:#202137;background:#f6f7fb;margin:0}}main{{max-width:700px;margin:auto;padding:36px 20px}}article,form{{background:white;border:1px solid #dddde8;border-radius:12px;padding:20px;margin:16px 0}}p{{white-space:pre-wrap;overflow-wrap:anywhere}}img,textarea{{max-width:100%}}textarea{{display:block;width:95%;min-height:80px;padding:8px}}button{{background:#4937cf;color:white;border:0;border-radius:6px;padding:10px 18px;margin-top:12px}}</style><main><b>Hintstitch</b><h1>Your feedback</h1><small>{date} · {}</small><article><p>{}</p>{picture}</article>{messages}<form method=post><label>Your reply<textarea name=body required maxlength=16384></textarea></label><input type=hidden name=signature value='{signature}'><input type=hidden name=draft value='{draft}'><button>Send reply</button></form></main></html>",
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Your feedback · Hintstitch</title><style>body{{font:16px/1.5 system-ui;color:#202137;background:#f6f7fb;margin:0}}main{{max-width:700px;margin:auto;padding:36px 20px}}article,form{{background:white;border:1px solid #dddde8;border-radius:12px;padding:20px;margin:16px 0}}p{{white-space:pre-wrap;overflow-wrap:anywhere}}img,textarea{{max-width:100%}}textarea{{display:block;width:95%;min-height:80px;padding:8px}}button{{background:#4937cf;color:white;border:0;border-radius:6px;padding:10px 18px;margin-top:12px}}</style><main><b>Hintstitch</b><h1>Your feedback</h1><small>{date} · {}</small><article><p>{}</p>{picture}{annotations}</article>{messages}<form method=post><label>Your reply<textarea name=body required maxlength=16384></textarea></label><input type=hidden name=signature value='{signature}'><input type=hidden name=draft value='{draft}'><button>Send reply</button></form></main></html>",
         escape(&report.status),
         escape(&report.comment)
     );

@@ -221,7 +221,7 @@ async fn submit(
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .is_some_and(|v| v.starts_with("multipart/form-data"));
-    let (body, path, png) = if is_capture {
+    let (body, path, png, context) = if is_capture {
         crate::capture::parse(req).await?
     } else {
         let bytes = axum::body::to_bytes(req.into_body(), 128 * 1024)
@@ -233,12 +233,23 @@ async fn submit(
             unpack(Json::<Feedback>::from_request(req, &()).await)?,
             String::new(),
             None,
+            None,
         )
     };
-    let submission = Submission::new(&visitor, key, &body.comment).map_err(|_| INVALID)?;
+    let submission = Submission::with_attachment(
+        &visitor,
+        key,
+        &body.comment,
+        png.is_some() || context.as_ref().is_some_and(|c| !c.elements.is_empty()),
+    )
+    .map_err(|_| INVALID)?;
+    let context = context
+        .map(|c| serde_json::to_string(&c))
+        .transpose()
+        .map_err(internal)?;
     let result = if is_capture {
         store
-            .submit_with_capture(submission, &path, png.as_deref())
+            .submit_with_capture(submission, &path, png.as_deref(), context.as_deref())
             .await
     } else {
         store.submit(submission).await

@@ -17,6 +17,11 @@ export interface Report {
   image: boolean;
 }
 export interface Thread {
+  context?: {
+    width: number;
+    height: number;
+    elements: { tag: string; note: string; bounds: number[] }[];
+  } | null;
   report: Report;
   messages: { kind: string; body: string; created: number }[];
 }
