@@ -736,3 +736,27 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
 }
 
 mod plugin;
+
+#[tokio::test]
+async fn managed_upstream_checks_proxy_credential_and_browser_origin() {
+    let dir = tempdir().unwrap();
+    let mut store = open(&dir.path().join("proxy.db")).await;
+    Arc::get_mut(&mut store).unwrap().proxy_key =
+        Some(store.secrets.verifier("customer-proxy", "proxy-key"));
+    let app = router(store);
+    for (key, origin, expected) in [
+        ("wrong", "https://app.test", StatusCode::FORBIDDEN),
+        ("proxy-key", "https://other.test", StatusCode::FORBIDDEN),
+        ("proxy-key", "https://app.test", StatusCode::ACCEPTED),
+    ] {
+        let req = Request::post("/feedback/v1/projects/a/challenges")
+            .header("host", "team.run.app")
+            .header("x-hintstitch-host", "app.test")
+            .header("x-hintstitch-key", key)
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"email":"tester@example.org"}"#))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
+    }
+}

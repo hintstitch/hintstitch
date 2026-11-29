@@ -569,7 +569,13 @@ test("toolbar replaces its launcher and grows left from the same corner", async 
   await expect.poll(rightEdge).toBe(initial.x + initial.width);
   expect((await dialog.boundingBox())!.x).toBeLessThan(compact.x);
   await page.setViewportSize({ width: 390, height: 780 });
-  await expect.poll(rightEdge).toBe(390 - (788 - initial.x - initial.width));
+  // Font metrics differ by platform. On a narrow viewport the toolbar
+  // preserves its left gutter when its full width cannot fit at the anchor.
+  await expect.poll(async () => {
+    const rect = (await dialog.boundingBox())!;
+    const anchoredEdge = 390 - (788 - initial.x - initial.width);
+    return Math.abs(rect.x + rect.width - Math.max(anchoredEdge, 8 + rect.width));
+  }).toBeLessThan(1);
   const action = toolbar.getByRole("button", {
     name: "Send & chat with AI",
     exact: true,
