@@ -1,0 +1,117 @@
+openapi: 3.1.0
+info:
+  title: Hintstitch browser API
+  version: 0.1.0
+  description: Design draft for email verification and text feedback.
+servers:
+  - url: /feedback/v1
+paths:
+  /projects/{projectId}/challenges:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: requestEmailCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email}
+      responses:
+        '202':
+          description: Email challenge accepted for delivery.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challengeId]
+                properties:
+                  challengeId: {type: string}
+        '429':
+          description: Too many requests.
+  /projects/{projectId}/sessions:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: verifyEmailCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challengeId, code]
+              properties:
+                challengeId: {type: string}
+                code: {type: string}
+      responses:
+        '204':
+          description: The challenge was consumed and a visitor session established.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly cookie scoped to the same-origin integration.
+              schema: {type: string}
+        '401':
+          description: Code invalid or expired.
+        '429':
+          description: Too many attempts.
+    get:
+      operationId: checkVisitorSession
+      security:
+        - visitor: []
+      responses:
+        '204':
+          description: This visitor session is valid for this project.
+        '401':
+          description: Email verification required.
+  /projects/{projectId}/feedback:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: submitFeedback
+      security:
+        - visitor: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Stable per draft. Scoped to the verified visitor and project.
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comment]
+              properties:
+                comment: {type: string, minLength: 1}
+      responses:
+        '201':
+          description: Report accepted. A retry returns the same receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [feedbackId]
+                properties:
+                  feedbackId: {type: string}
+        '401':
+          description: Email verification required.
+        '409':
+          description: Submission key already used with different content.
+components:
+  parameters:
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema: {type: string}
+  securitySchemes:
+    visitor:
+      type: apiKey
+      in: cookie
+      name: hintstitch_session
