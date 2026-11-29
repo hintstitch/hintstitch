@@ -1,6 +1,6 @@
 # Run the complete feedback workflow
 
-Use Docker with Compose v2.17+ (additional build contexts), and place the matching SDK checkout at `../hintstitch-sdk` next to this repository. The build uses both lockfiles and the SDK checkout directly. This server revision is paired with SDK commit `525e955028e3d92a23f6bda1ac49ba85951f674b`. Run commands below from the server repository.
+Use Docker with Compose v2.17+ (additional build contexts), and place the matching SDK checkout at `../hintstitch-sdk` next to this repository. The build uses both lockfiles and the SDK checkout directly. This server revision is paired with SDK commit `e28800f348006d7b4a3806fd23d3ffecbdf9c70d`. Run commands below from the server repository.
 
 ## Local HTTPS demo
 

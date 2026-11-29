@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hintstitch/hintstitch-sdk
-          ref: ${{ vars.HINTSTITCH_SDK_REF || '525e955028e3d92a23f6bda1ac49ba85951f674b' }}
+          ref: ${{ vars.HINTSTITCH_SDK_REF || 'e28800f348006d7b4a3806fd23d3ffecbdf9c70d' }}
           token: ${{ secrets.HINTSTITCH_SDK_READ_TOKEN || github.token }}
           path: hintstitch-sdk
       - uses: actions/setup-node@v4

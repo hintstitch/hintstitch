@@ -118,16 +118,12 @@ test("verified visitor and invited teammate complete a private conversation", as
       callback(null);
     };
   });
-  await customer
-    .getByRole("button", { name: "Review issue", exact: true })
-    .click();
+  await customer.getByRole("button", { name: "Send", exact: true }).click();
   await expect(customer.getByRole("alert")).toContainText(
     "still send a text report",
   );
   await customer.getByRole("button", { name: "Back to tools" }).click();
-  await customer
-    .getByRole("button", { name: "Review issue", exact: true })
-    .click();
+  await customer.getByRole("button", { name: "Send", exact: true }).click();
   const preview = customer.getByAltText("Screenshot preview");
   await expect(preview).toBeVisible();
   const bytes = await preview.evaluate(async (img: HTMLImageElement) =>
@@ -146,11 +142,9 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.getByRole("heading", { name: "Checkout" }).click();
   await expect(customer.getByRole("toolbar")).toBeVisible();
   await expect(customer.locator(".page-marks rect")).toHaveCount(1);
-  await customer.getByRole("button", { name: "Comment", exact: true }).click();
-  await customer.getByRole("heading", { name: "Checkout" }).click();
-  await customer.getByLabel("Element comment").fill("Check this heading.");
+  await customer.getByLabel("Comment text").fill("Check this heading.");
   await customer.getByRole("button", { name: "Done", exact: true }).click();
-  await customer.getByRole("button", { name: "Review issue" }).click();
+  await customer.getByRole("button", { name: "Send" }).click();
   await expect(customer.getByText("h1 · Check this heading.")).toBeVisible();
   await expect(preview).toBeVisible();
   const heading = (await customer
@@ -164,19 +158,18 @@ test("verified visitor and invited teammate complete a private conversation", as
     4 *
     (Math.round(heading.y) * markedPng.width +
       Math.round(heading.x + heading.width / 2));
-  expect([...markedPng.data.subarray(edge, edge + 3)]).toEqual([244, 105, 33]);
+  expect([...markedPng.data.subarray(edge, edge + 3)]).toEqual([73, 54, 202]);
   await customer.getByRole("button", { name: "Back to tools" }).click();
   await customer.getByRole("button", { name: "Draw", exact: true }).click();
   const surface = customer.getByLabel("Draw on screenshot");
   await expect(surface).toBeVisible();
+  await expect(customer.getByLabel("Pen color")).toHaveValue("#4936ca");
   await customer.getByLabel("Pen color").fill("#00ff00");
   await customer.mouse.move(30, 40);
   await customer.mouse.down();
   await customer.mouse.move(100, 40, { steps: 8 });
   await customer.mouse.up();
-  await customer
-    .getByRole("button", { name: "Review issue", exact: true })
-    .click();
+  await customer.getByRole("button", { name: "Send", exact: true }).click();
   const annotated = PNG.sync.read(
     Buffer.from(
       await preview.evaluate(async (img: HTMLImageElement) =>
@@ -324,19 +317,13 @@ test("expired visitor session preserves the frozen draft across verification", a
   });
   await page.goto(demo + "/?private=omitted#secret");
   await page.getByRole("button", { name: "Give feedback" }).click();
-  await page
-    .getByRole("toolbar")
-    .getByRole("button", { name: "Review issue" })
-    .click();
+  await page.getByRole("toolbar").getByRole("button", { name: "Send" }).click();
   await page
     .getByLabel("General comment", { exact: true })
     .fill("Keep this exact comment.");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Give feedback" }).click();
-  await page
-    .getByRole("toolbar")
-    .getByRole("button", { name: "Review issue" })
-    .click();
+  await page.getByRole("toolbar").getByRole("button", { name: "Send" }).click();
   await expect(
     page.getByRole("textbox", { name: "General comment", exact: true }),
   ).toHaveValue("Keep this exact comment.");
@@ -374,10 +361,7 @@ test("expired visitor session preserves the frozen draft across verification", a
   });
   expect(centered).toBe(true);
   await page.getByRole("button", { name: "Verify code" }).click();
-  await page
-    .getByRole("toolbar")
-    .getByRole("button", { name: "Review issue" })
-    .click();
+  await page.getByRole("toolbar").getByRole("button", { name: "Send" }).click();
   await expect(
     page.getByRole("textbox", { name: "General comment", exact: true }),
   ).toHaveAttribute("readonly", "");
@@ -445,14 +429,26 @@ test("selecting a live control pins it without activating it", async ({
   await target.click();
   await expect(target).not.toHaveAttribute("data-activated", "yes");
   await expect(page.getByRole("toolbar")).toBeVisible();
+  await page.getByLabel("Comment text").fill("Discount is missing.");
+  await page.getByRole("button", { name: "Done" }).click();
   await page.getByRole("button", { name: "Comment", exact: true }).click();
-  await target.click();
-  await page.getByLabel("Element comment").fill("Discount is missing.");
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  await page.getByRole("button", { name: "Review issue" }).click();
+  await page.mouse.move(30, 280);
+  await expect(page.locator(".page-marks rect")).toHaveCount(1);
+  await page.mouse.click(30, 280);
+  await page.getByLabel("Comment text").fill("First version");
+  await page.getByRole("button", { name: "Done" }).click();
+  const pin = page.getByRole("button", { name: "Edit comment 2" });
+  await expect(pin).toBeVisible();
+  expect(await pin.boundingBox()).toMatchObject({ x: 30, y: 280 });
+  await pin.click();
+  await expect(page.getByLabel("Comment text")).toHaveValue("First version");
+  await page.getByLabel("Comment text").fill("Updated page note");
+  await page.getByLabel("Comment text").press("Enter");
+  await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByAltText("Screenshot preview")).toBeVisible();
   await expect(page.getByRole("listitem")).toHaveText([
     "button · Discount is missing.",
+    "Page note · Updated page note",
   ]);
   await expect(page.getByLabel("General comment")).toHaveValue("");
 });
