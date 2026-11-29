@@ -367,3 +367,36 @@ test("expired visitor session preserves the frozen draft across verification", a
   expect(submissions[0]).toEqual(submissions[1]);
   expect(submissions[0].path).toBe("/");
 });
+
+test("toolbar replaces its launcher and grows left from the same corner", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 788, height: 854 });
+  await page.route("**/projects/atlas/sessions", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.goto(demo);
+  const launcher = page.getByRole("button", { name: "Give feedback" });
+  const initial = (await launcher.boundingBox())!;
+  await launcher.click();
+  const dialog = page.getByRole("dialog");
+  const toolbar = page.getByRole("toolbar");
+  await expect(toolbar).toBeVisible();
+  await expect(launcher).toBeHidden();
+  const rightEdge = async () => {
+    const rect = (await dialog.boundingBox())!;
+    return rect.x + rect.width;
+  };
+  await expect.poll(rightEdge).toBe(initial.x + initial.width);
+  const compact = (await dialog.boundingBox())!;
+  expect(compact.y + compact.height).toBe(initial.y + initial.height);
+  await toolbar.getByRole("button", { name: "Draw", exact: true }).click();
+  await expect(page.getByLabel("Pen color")).toBeVisible();
+  await expect.poll(rightEdge).toBe(initial.x + initial.width);
+  expect((await dialog.boundingBox())!.x).toBeLessThan(compact.x);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await expect.poll(rightEdge).toBe(390 - (788 - initial.x - initial.width));
+  await toolbar.getByRole("button", { name: "Close feedback" }).click();
+  await expect(launcher).toBeVisible();
+  await expect(launcher).toBeFocused();
+});
