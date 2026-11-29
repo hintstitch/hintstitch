@@ -59,7 +59,10 @@ async function signIn(
     "Hintstitch verification code",
     old?.ID,
   );
-  await page.getByLabel("Verification code").fill(body.match(/\b\d{6}\b/)![0]);
+  const code = body.match(/\b\d{6}\b/)![0];
+  if (button === "Verify code")
+    await page.getByLabel("Digit 1 of 6").pressSequentially(code);
+  else await page.getByLabel("Verification code").fill(code);
   await page.getByRole("button", { name: button, exact: true }).click();
 }
 test("verified visitor and invited teammate complete a private conversation", async ({
@@ -286,7 +289,36 @@ test("expired visitor session preserves the frozen draft across verification", a
   await page.getByRole("button", { name: "Send feedback" }).click();
   await page.getByLabel("Email address").fill("visitor@example.org");
   await page.getByRole("button", { name: "Email me a code" }).click();
-  await page.getByLabel("Verification code").fill("123456");
+  const digits = page
+    .getByRole("group", { name: "Verification code" })
+    .getByRole("textbox");
+  await expect(digits).toHaveCount(6);
+  await digits.first().pressSequentially("01");
+  await expect(digits.nth(2)).toBeFocused();
+  await digits.nth(2).press("Backspace");
+  await expect(digits.nth(1)).toHaveValue("");
+  await digits.nth(1).evaluate((input) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "012345");
+    input.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, bubbles: true }),
+    );
+  });
+  expect(
+    await digits.evaluateAll((nodes) =>
+      nodes.map((n) => (n as HTMLInputElement).value).join(""),
+    ),
+  ).toBe("012345");
+  const reset = page.getByRole("button", { name: "Use another code" });
+  const centered = await reset.evaluate((b) => {
+    const button = b.getBoundingClientRect(),
+      form = b.closest("form")!.getBoundingClientRect();
+    return (
+      getComputedStyle(b).borderTopWidth === "0px" &&
+      Math.abs(button.left + button.width / 2 - form.left - form.width / 2) < 1
+    );
+  });
+  expect(centered).toBe(true);
   await page.getByRole("button", { name: "Verify code" }).click();
   await expect(page.getByLabel("Comment", { exact: true })).toHaveAttribute(
     "readonly",
