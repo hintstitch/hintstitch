@@ -31,6 +31,10 @@ pub fn router(store: Arc<Store>) -> Router {
             "/feedback/v1/projects/{project}/feedback",
             post(submit).layer(DefaultBodyLimit::max(5 * 1024 * 1024)),
         )
+        .route(
+            "/feedback/v1/projects/{project}/feedback/{report}/assistant",
+            post(crate::assistant::chat),
+        )
         .merge(crate::workspace::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(store)
@@ -101,7 +105,7 @@ pub(crate) async fn project_origin(
     check_origin(&origin, headers, uri, write)?;
     Ok(origin)
 }
-async fn visitor(
+pub(crate) async fn visitor(
     store: &Store,
     project: &str,
     origin: &str,

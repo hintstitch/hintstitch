@@ -20,6 +20,8 @@ pub fn now() -> i64 {
 
 pub struct Store {
     pub db: SqlitePool,
+    pub ai_endpoint: Option<String>,
+    pub ai_client: reqwest::Client,
     pub team_origin: String,
     pub secrets: Secrets,
 }
@@ -55,6 +57,12 @@ impl Store {
         }
         Ok(Arc::new(Self {
             db,
+            ai_endpoint: std::env::var("HINTSTITCH_OLLAMA_URL")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            ai_client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             team_origin: std::env::var("HINTSTITCH_TEAM_ORIGIN")
                 .unwrap_or_else(|_| "https://team.localhost".into()),
             secrets,

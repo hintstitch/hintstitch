@@ -4,6 +4,8 @@ services:
     restart: unless-stopped
     environment:
       HINTSTITCH_TEAM_ORIGIN: https://${TEAM_DOMAIN:?Set TEAM_DOMAIN}
+      HINTSTITCH_OLLAMA_URL: ${HINTSTITCH_OLLAMA_URL:-}
+      HINTSTITCH_AI_MODEL: ${HINTSTITCH_AI_MODEL:-gemma3:4b}
       HINTSTITCH_SMTP_PASSWORD: ${HINTSTITCH_SMTP_PASSWORD:-}
     volumes:
       - reports:/data

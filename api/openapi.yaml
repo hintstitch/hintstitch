@@ -6,6 +6,41 @@ info:
 servers:
   - url: /feedback/v1
 paths:
+  /projects/{projectId}/feedback/{report}/assistant:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - {in: path, name: report, required: true, schema: {type: string}}
+    post:
+      operationId: replyToAssistant
+      description: Requires the verified report owner's visitor cookie and project origin. Turn zero starts the AI review.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [turn, body]
+              properties:
+                turn: {type: integer, minimum: 0, maximum: 23}
+                body: {type: string, maxLength: 4096}
+                locale: {type: string, maxLength: 64}
+      responses:
+        '200':
+          description: Committed conversation in chronological order, including on an identical retry.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind: {enum: [Visitor, AI]}
+                    body: {type: string}
+        '401': {description: Visitor verification required.}
+        '404': {description: Unknown or inaccessible report.}
+        '409': {description: Turn conflicts with the stored conversation.}
+        '429': {description: Assistant is busy.}
+        '503': {description: Model unavailable. Retry the turn.}
   /projects/{projectId}/challenges:
     parameters:
       - $ref: '#/components/parameters/ProjectId'

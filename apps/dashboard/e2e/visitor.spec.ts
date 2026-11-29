@@ -70,6 +70,8 @@ test("verified visitor and invited teammate complete a private conversation", as
   page,
   request,
 }) => {
+  const liveAI = process.env.HINTSTITCH_LIVE_AI_TEST === "1";
+  if (liveAI) test.setTimeout(540000);
   const stamp = Date.now(),
     member = "member" + stamp + "@example.org",
     visitor = "visitor" + stamp + "@example.org";
@@ -206,6 +208,23 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.getByRole("button", { name: "Send feedback" }).click();
   await customer.getByRole("button", { name: "Retry submission" }).click();
   await expect(customer.getByText("Feedback received")).toBeVisible();
+  if (liveAI) {
+    const replies = customer
+      .getByRole("log", { name: "AI conversation" })
+      .locator("article p");
+    await expect(replies).toHaveCount(1, { timeout: 245000 });
+    expect((await replies.first().innerText()).trim().length).toBeGreaterThan(
+      10,
+    );
+    await customer
+      .getByLabel("Your reply")
+      .fill("It disappears after I change the shipping address.");
+    await customer.getByRole("button", { name: "Reply to AI" }).click();
+    await expect(replies).toHaveCount(3, { timeout: 245000 });
+    expect((await replies.last().innerText()).trim().length).toBeGreaterThan(
+      10,
+    );
+  }
   const link = (await letter(request, visitor, "Your Hintstitch report")).match(
     /https:\/\/\S+/,
   )![0];
@@ -214,8 +233,14 @@ test("verified visitor and invited teammate complete a private conversation", as
     teammate.getByAltText("Submitted viewport screenshot"),
   ).toBeVisible();
   await expect(
-    teammate.getByText("Check this heading.", { exact: false }),
+    teammate.getByRole("listitem").filter({ hasText: "Check this heading." }),
   ).toBeVisible();
+  if (liveAI)
+    await expect(
+      teammate.getByText("It disappears after I change the shipping address.", {
+        exact: true,
+      }),
+    ).toBeVisible();
   await teammate.getByLabel("Report status").selectOption("In progress");
   await teammate
     .getByPlaceholder("Write a reply…")
@@ -230,7 +255,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   });
   await reader.goto(followup);
   await expect(
-    reader.getByText("Check this heading.", { exact: false }),
+    reader.getByRole("listitem").filter({ hasText: "Check this heading." }),
   ).toBeVisible();
   await expect(reader.getByText("Which browser did you use?")).toBeVisible();
   await reader.getByLabel("Your reply").fill("Mobile Safari.");
@@ -293,6 +318,7 @@ test("verified visitor and invited teammate complete a private conversation", as
 test("expired visitor session preserves the frozen draft across verification", async ({
   page,
 }) => {
+  let aiCalls = 0;
   const submissions: { key: string; comment: string; path: string }[] = [];
   await page.route("**/feedback/v1/projects/atlas/**", async (route) => {
     const request = route.request();
@@ -311,6 +337,19 @@ test("expired visitor session preserves the frozen draft across verification", a
           ? { status: 401 }
           : { status: 201, json: { feedbackId: "receipt-1" } },
       );
+    } else if (request.url().endsWith("/assistant")) {
+      aiCalls++;
+      const { turn, body } = request.postDataJSON();
+      if (aiCalls === 1) await route.fulfill({ status: 503 });
+      else {
+        const history = [{ kind: "AI", body: "What happened after checkout?" }];
+        if (turn === 1)
+          history.push(
+            { kind: "Visitor", body },
+            { kind: "AI", body: "That explains the missing confirmation." },
+          );
+        await route.fulfill({ status: 200, json: history });
+      }
     } else if (request.url().endsWith("/challenges")) {
       await route.fulfill({ status: 202, json: { challengeId: "test" } });
     } else await route.fulfill({ status: 204 });
@@ -367,6 +406,21 @@ test("expired visitor session preserves the frozen draft across verification", a
   ).toHaveAttribute("readonly", "");
   await page.getByRole("button", { name: "Retry submission" }).click();
   await expect(page.getByText("Feedback received")).toBeVisible();
+  await page.getByRole("button", { name: "Retry AI response" }).click();
+  await expect(page.getByRole("log")).toContainText(
+    "What happened after checkout?",
+  );
+  await page.getByLabel("Your reply").fill("The confirmation was missing.");
+  await page.getByRole("button", { name: "Reply to AI" }).click();
+  await expect(page.getByRole("log")).toContainText(
+    "That explains the missing confirmation.",
+  );
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Give feedback" }).click();
+  await expect(page.getByRole("log")).toContainText(
+    "The confirmation was missing.",
+  );
+  expect(aiCalls).toBe(3);
   expect(submissions).toHaveLength(2);
   expect(submissions[0]).toEqual(submissions[1]);
   expect(submissions[0].path).toBe("/");

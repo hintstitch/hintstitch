@@ -1,3 +1,4 @@
+mod assistant;
 mod capture;
 mod config;
 mod http;

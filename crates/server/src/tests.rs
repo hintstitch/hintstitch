@@ -603,3 +603,94 @@ async fn element_only_report_compares_context_on_retry() {
         SubmitResult::Conflict
     );
 }
+
+#[tokio::test]
+async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
+    use axum::{Json, routing::post};
+    use hintstitch_core::{Submission, SubmitResult, Visitor};
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let requests = seen.clone();
+    let provider = Router::new().route(
+        "/api/chat",
+        post(move |Json(body): Json<Value>| {
+            let requests = requests.clone();
+            async move {
+                requests.lock().unwrap().push(body);
+                Json(json!({"message":{"content":"Which action did you expect?"}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let worker = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let dir = tempdir().unwrap();
+    let mut store = open(&dir.path().join("db")).await;
+    Arc::get_mut(&mut store).unwrap().ai_endpoint = Some(endpoint);
+    let owner = Visitor {
+        project: "a".into(),
+        email: "owner@app.test".into(),
+    };
+    let ctx = r#"{"width":100,"height":100,"elements":[{"tag":"button","note":"Missing","bounds":[2,6,20,10]}]}"#;
+    let SubmitResult::Accepted(report) = store
+        .submit_with_capture(
+            Submission::new(&owner, "draft", "Unexpected checkout").unwrap(),
+            "/checkout",
+            Some(b"png"),
+            Some(ctx),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    for (token, email) in [("owner", &owner.email[..]), ("other", "other@app.test")] {
+        sqlx::query("INSERT INTO sessions VALUES(?,'a','https://app.test',?,?)")
+            .bind(crate::secrets::hash(token))
+            .bind(email)
+            .bind(crate::store::now() + 600)
+            .execute(&store.db)
+            .await
+            .unwrap();
+    }
+    let app = router(store);
+    let path = format!("/feedback/v1/projects/a/feedback/{report}/assistant");
+    let first = Some(json!({"turn":0,"body":"","locale":"en"}));
+    assert_eq!(
+        request(
+            &app,
+            &path,
+            first.clone(),
+            "hintstitch_session=other",
+            "app.test"
+        )
+        .await
+        .0,
+        404
+    );
+    let run = |body| request(&app, &path, body, "hintstitch_session=owner", "app.test");
+    let initial = run(first.clone()).await;
+    assert_eq!(initial.0, 200);
+    assert_eq!(run(first).await.2, initial.2);
+    let follow = Some(json!({"turn":1,"body":"Apply the discount"}));
+    let result = run(follow.clone()).await;
+    assert_eq!(result.0, 200);
+    assert_eq!(run(follow).await.2, result.2);
+    assert_eq!(
+        run(Some(json!({"turn":1,"body":"Another reply"}))).await.0,
+        409
+    );
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let input = &requests[0]["messages"][1];
+    assert_eq!(input["images"][0], "cG5n");
+    assert!(input["content"].as_str().unwrap().contains("Missing"));
+    assert!(
+        input["content"]
+            .as_str()
+            .unwrap()
+            .contains("Unexpected checkout")
+    );
+    assert_eq!(requests[1]["messages"][2]["role"], "assistant");
+    assert_eq!(requests[1]["messages"][3]["content"], "Apply the discount");
+    worker.abort();
+}

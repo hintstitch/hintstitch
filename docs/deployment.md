@@ -1,6 +1,6 @@
 # Run the complete feedback workflow
 
-Use Docker with Compose v2.17+ (additional build contexts), and place the matching SDK checkout at `../hintstitch-sdk` next to this repository. The build uses both lockfiles and the SDK checkout directly. This server revision is paired with SDK commit `a3a80324d0df2cbe06eab36871ffaf7497b3a25c`. Run commands below from the server repository.
+Use Docker with Compose v2.17+ (additional build contexts), and place the matching SDK checkout at `../hintstitch-sdk` next to this repository. The build uses both lockfiles and the SDK checkout directly. This server revision is paired with SDK commit `f9bd5f52416385e9d8176dd3b2a1e1715f09d1a1`. Run commands below from the server repository.
 
 ## Local HTTPS demo
 
@@ -15,8 +15,11 @@ Import that public root certificate into the development browser's trust store. 
 1. Open [the team inbox](https://team.localhost:8443). Sign in with the bootstrap address and retrieve the code from [Mailpit](http://localhost:8025).
 2. In **Projects**, save project ID `atlas` with origin `https://app.localhost:8443`. In **Members**, invite another email address. Open the team site in a second browser profile to sign in as that member.
 3. Open [the checkout](https://app.localhost:8443). Choose **Give feedback**, verify a visitor address, select an element or capture the viewport, annotate the preview and submit a comment.
-4. Open the report in the team inbox. Update its status, then send a reply. Open the private link from the visitor's follow-up email in a separate browser profile and reply. The conversation refreshes in the team inbox.
-5. Run `docker compose restart` and reopen the original private link. Reports, screenshots, conversations and active sessions persist in the SQLite volume. Mailpit is a development inbox and its contents are ephemeral.
+4. After **Send feedback**, the widget opens an AI conversation. The assistant receives the submitted PNG, notes, page path and general comment. Answer any follow-up directly in the widget. Both sides of the exchange appear in the team inbox and the private report.
+5. Open the report in the team inbox. Update its status, then send a reply. Open the private link from the visitor's follow-up email in a separate browser profile and reply. The conversation refreshes in the team inbox.
+6. Run `docker compose restart` and reopen the original private link. Reports, screenshots, conversations and active sessions persist in the SQLite volume. Mailpit is a development inbox and its contents are ephemeral.
+
+The local Ollama service runs Gemma 3 4B. The first Compose start downloads roughly 3.4 GB of weights into the models volume. Allow at least 8 GB RAM for Docker. Check `docker compose logs model-init` and `docker compose exec ollama ollama list` for readiness. Cold starts and CPU inference can take longer than subsequent turns. On model failure, use **Retry AI response** in the confirmed report.
 
 The server generates its master key once in the reports volume. The bootstrap command accepts repeated runs with the same address. Editing a project's origin affects future authorized requests and delivery links. Configure the proxy before changing an active project's origin.
 
@@ -28,6 +31,8 @@ Copy `deploy/production.example.toml` to `hintstitch.toml` and configure a real 
 docker compose -f compose.production.yaml up -d --build
 docker compose -f compose.production.yaml exec server start bootstrap-admin owner@example.com
 ```
+
+Set `HINTSTITCH_OLLAMA_URL` to the base URL of your private Ollama service reachable from the server container, and pull `gemma3:4b` there. Override `HINTSTITCH_AI_MODEL` on the server to use another vision-capable model.
 
 The production stack serves the team frontend and API over HTTPS. Each customer app must expose the visitor endpoints under its own origin. For a customer-facing Caddy proxy running on the same host, add the following to its existing site block, ahead of any frontend fallback.
 
@@ -52,3 +57,5 @@ npm run e2e
 Run the browser test against a local stack bootstrapped with `admin@example.org`, or specify `HINTSTITCH_TEST_ADMIN`. The test uses project `atlas` and generated visitor/member addresses. It accepts the demo CA in its own browser contexts. The real SMTP relay and public DNS are deployment-specific.
 
 The CI browser job checks out the SDK alongside the server. Set the repository variable `HINTSTITCH_SDK_REF` to the matching SDK revision when testing an unreleased pair. Private SDK repositories also require `HINTSTITCH_SDK_READ_TOKEN` with read access. Set `HINTSTITCH_RESTART_TEST=1` locally to include the Compose restart in the browser test.
+
+Set `HINTSTITCH_LIVE_AI_TEST=1` to test an actual model response to the annotated screenshot and a visitor follow-up in the widget. Wait for the model download to finish before running the test.

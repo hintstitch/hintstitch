@@ -2,12 +2,29 @@ services:
   server:
     build: .
     environment:
+      HINTSTITCH_OLLAMA_URL: http://ollama:11434
+      HINTSTITCH_AI_MODEL: ${HINTSTITCH_AI_MODEL:-gemma3:4b}
       HINTSTITCH_TEAM_ORIGIN: https://team.localhost:8443
     volumes:
       - reports:/data
       - ./deploy/demo.toml:/etc/hintstitch.toml:ro
     ports:
       - "127.0.0.1:8025:8025"
+  ollama:
+    image: ollama/ollama@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    volumes: [models:/root/.ollama]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  model-init:
+    image: ollama/ollama@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    depends_on:
+      ollama: {condition: service_healthy}
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    command: ["pull", "${HINTSTITCH_AI_MODEL:-gemma3:4b}"]
   mailpit:
     image: axllent/mailpit:v1.27
     network_mode: service:server
@@ -26,5 +43,6 @@ services:
     volumes:
       - tls:/data
 volumes:
+  models:
   reports:
   tls:
