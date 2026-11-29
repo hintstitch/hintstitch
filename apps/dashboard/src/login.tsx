@@ -5,10 +5,12 @@ import { api } from "./data";
 import { Brand, Form } from "./forms";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+const challengeKey = "hintstitch.team.challenge";
+
 export function Login() {
   const [email, setEmail] = useState(""),
     [code, setCode] = useState(""),
-    [id, setId] = useState("");
+    [id, setId] = useState(() => sessionStorage.getItem(challengeKey) ?? "");
   const cache = useQueryClient();
   return (
     <main className="login">
@@ -23,15 +25,16 @@ export function Login() {
         <Form
           submit={async () => {
             if (!id) {
-              setId(
-                (
-                  await api<{ challengeId: string }>("challenges", "POST", {
-                    email,
-                  })
-                ).challengeId,
+              const { challengeId } = await api<{ challengeId: string }>(
+                "challenges",
+                "POST",
+                { email },
               );
+              sessionStorage.setItem(challengeKey, challengeId);
+              setId(challengeId);
             } else {
               await api("sessions", "POST", { challengeId: id, code });
+              sessionStorage.removeItem(challengeKey);
               await cache.invalidateQueries({ queryKey: ["sessions"] });
             }
           }}
@@ -43,6 +46,7 @@ export function Login() {
                 {id ? (
                   <Input
                     autoFocus
+                    autoComplete="one-time-code"
                     inputMode="numeric"
                     pattern="[0-9]{6}"
                     value={code}
@@ -63,7 +67,16 @@ export function Login() {
                 {id ? "Sign in" : "Email me a code"} <ArrowUpRight />
               </Button>
               {id && (
-                <Button type="button" variant="ghost" onClick={() => setId("")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    sessionStorage.removeItem(challengeKey);
+                    setId("");
+                    setCode("");
+                  }}
+                >
                   Change email
                 </Button>
               )}

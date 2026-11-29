@@ -53,6 +53,9 @@ async function signIn(
   );
   await page.getByLabel("Email address").fill(email);
   await page.getByRole("button", { name: "Email me a code" }).click();
+  const mailbox =
+    button === "Sign in" ? await page.context().newPage() : undefined;
+  if (mailbox) await mailbox.goto(new URL(mail).origin);
   const body = await letter(
     request,
     email,
@@ -62,7 +65,24 @@ async function signIn(
   const code = body.match(/\b\d{6}\b/)![0];
   if (button === "Verify code")
     await page.getByLabel("Digit 1 of 6").pressSequentially(code);
-  else await page.getByLabel("Verification code").fill(code);
+  else {
+    await page.bringToFront();
+    const input = page.getByLabel("Verification code");
+    await input.fill(code.slice(0, 2));
+    const recheck = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/team/api/sessions") &&
+        r.request().method() === "GET",
+    );
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("visibilitychange")),
+    );
+    await recheck;
+    await expect(input).toHaveValue(code.slice(0, 2));
+    await page.reload();
+    await input.fill(code);
+    await mailbox?.close();
+  }
   await page.getByRole("button", { name: button, exact: true }).click();
 }
 test("verified visitor and invited teammate complete a private conversation", async ({
@@ -87,10 +107,11 @@ test("verified visitor and invited teammate complete a private conversation", as
   await page.getByLabel("Member email").fill(member);
   await page.getByRole("button", { name: "Send invitation" }).click();
   await letter(request, member, "Your Hintstitch invitation");
-  const teammate = await browser.newPage({
+  const teamContext = await browser.newContext({
     ignoreHTTPSErrors: true,
     viewport: { width: 1280, height: 820 },
   });
+  const teammate = await teamContext.newPage();
   await teammate.goto(team);
   await signIn(teammate, request, member, "Sign in");
   await expect(
@@ -351,7 +372,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   await expect(
     teammate.getByAltText("Submitted viewport screenshot"),
   ).toHaveCount(0, { timeout: 12000 });
-  await teammate.close();
+  await teamContext.close();
   await customer.close();
   await reader.close();
 });

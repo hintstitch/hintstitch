@@ -4,6 +4,7 @@ import {
   QueryClient,
   QueryClientProvider,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { Inbox, Layers, Users, LogOut } from "lucide-react";
@@ -113,12 +114,21 @@ function Workspace({ user }: { user: User }) {
   );
 }
 function App() {
-  const user = useResource<User>("sessions");
+  const user = useQuery({
+    queryKey: ["sessions"],
+    queryFn: async () => {
+      try {
+        return await api<User>("sessions");
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 401) return null;
+        throw error;
+      }
+    },
+    retry: false,
+  });
   if (user.isPending) return <p className="empty">Loading workspace…</p>;
-  if (user.error instanceof HttpError && user.error.status === 401)
-    return <Login />;
   if (user.error) return <ErrorLine error={user.error} />;
-  return <Workspace user={user.data!} />;
+  return user.data ? <Workspace user={user.data} /> : <Login />;
 }
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
