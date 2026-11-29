@@ -105,6 +105,12 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.getByRole("button", { name: "Give feedback" }).focus();
   await customer.keyboard.press("Enter");
   await signIn(customer, request, visitor, "Verify code");
+  await expect(
+    customer.getByRole("toolbar", { name: "Feedback tools" }),
+  ).toBeVisible();
+  await expect(
+    customer.getByRole("textbox", { name: "Comment", exact: true }),
+  ).toHaveCount(0);
   await customer.evaluate(() => {
     const original = HTMLCanvasElement.prototype.toBlob;
     HTMLCanvasElement.prototype.toBlob = function (callback) {
@@ -116,6 +122,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   await expect(customer.getByRole("alert")).toContainText(
     "still send a text report",
   );
+  await customer.getByRole("button", { name: "Back to tools" }).click();
   await customer.getByRole("button", { name: "Capture viewport" }).click();
   const preview = customer.getByAltText("Screenshot preview");
   await expect(preview).toBeVisible();
@@ -130,6 +137,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   expect([...png.data.subarray(offset, offset + 3)]).toEqual([52, 57, 74]);
   await customer.getByRole("button", { name: "Remove screenshot" }).click();
   await expect(preview).toHaveCount(0);
+  await customer.getByRole("button", { name: "Back to tools" }).click();
   await customer.getByRole("button", { name: "Select element" }).click();
   await customer.getByRole("heading", { name: "Checkout" }).click();
   await expect(preview).toBeVisible();
@@ -154,7 +162,9 @@ test("verified visitor and invited teammate complete a private conversation", as
     customer.getByRole("button", { name: "Undo", exact: true }),
   ).toBeEnabled();
   const comment = "Save button disappears on mobile " + stamp;
-  await customer.getByLabel("Comment", { exact: true }).fill(comment);
+  await customer
+    .getByRole("textbox", { name: "Comment", exact: true })
+    .fill(comment);
   if (process.env.HINTSTITCH_PREVIEW_DIR) {
     await mkdir(process.env.HINTSTITCH_PREVIEW_DIR, { recursive: true });
     await customer.screenshot({
@@ -280,10 +290,18 @@ test("expired visitor session preserves the frozen draft across verification", a
   await page.goto(demo + "/?private=omitted#secret");
   await page.getByRole("button", { name: "Give feedback" }).click();
   await page
+    .getByRole("toolbar")
+    .getByRole("button", { name: "Comment" })
+    .click();
+  await page
     .getByLabel("Comment", { exact: true })
     .fill("Keep this exact comment.");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Give feedback" }).click();
+  await page
+    .getByRole("toolbar")
+    .getByRole("button", { name: "Comment" })
+    .click();
   await expect(page.getByLabel("Comment", { exact: true })).toHaveValue(
     "Keep this exact comment.",
   );
@@ -321,6 +339,10 @@ test("expired visitor session preserves the frozen draft across verification", a
   });
   expect(centered).toBe(true);
   await page.getByRole("button", { name: "Verify code" }).click();
+  await page
+    .getByRole("toolbar")
+    .getByRole("button", { name: "Comment" })
+    .click();
   await expect(page.getByLabel("Comment", { exact: true })).toHaveAttribute(
     "readonly",
     "",
