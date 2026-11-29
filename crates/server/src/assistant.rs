@@ -6,10 +6,16 @@ use axum::{
     extract::{OriginalUri, Path, State},
     http::{HeaderMap, StatusCode},
 };
+use axum::{
+    body::Body,
+    http::header,
+    response::{IntoResponse, Response},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, mpsc};
+use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
     http::{Error, INVALID, LIMITED, MISSING, internal, project_origin, visitor},
@@ -65,7 +71,7 @@ pub async fn chat(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(turn): Json<Turn>,
-) -> Result<Json<Vec<Message>>, Error> {
+) -> Result<Response, Error> {
     let origin = project_origin(&s, &p, &headers, &uri, true).await?;
     let who = visitor(&s, &p, &origin, &headers).await?;
     if turn.turn >= 24
@@ -88,7 +94,7 @@ pub async fn chat(
     .ok_or(MISSING)?;
     let prior = history(&mut *s.db.acquire().await.map_err(internal)?, &r).await?;
     if replay(&prior, &turn)? {
-        return Ok(Json(prior));
+        return Ok(Json(prior).into_response());
     }
     let endpoint = s.ai_endpoint.as_deref().ok_or(UNAVAILABLE)?;
     let _permit = CAPACITY.try_acquire().map_err(|_| LIMITED)?;
@@ -113,8 +119,10 @@ pub async fn chat(
         messages.push(json!({"role":"user","content":turn.body}));
     }
     let model = std::env::var("HINTSTITCH_AI_MODEL").unwrap_or_else(|_| "gemma3:4b".into());
+    let streaming =
+        headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) == Some("application/x-ndjson");
     let payload = json!({
-        "model":model, "stream":false, "messages":messages,
+        "model":model, "stream":streaming, "messages":messages,
         "options":{"num_predict":220,"temperature":0.25,"num_ctx":8192}
     });
     let result = s
@@ -127,34 +135,103 @@ pub async fn chat(
         .map_err(|_| UNAVAILABLE)?
         .error_for_status()
         .map_err(|_| UNAVAILABLE)?;
-    #[derive(Deserialize)]
-    struct Answer {
-        message: Content,
+    if streaming {
+        let (sender, receiver) = mpsc::channel(16);
+        tokio::spawn(async move {
+            let _permit = _permit;
+            let outcome = async {
+                let answer = read_stream(result, &sender).await?;
+                commit(&s, &r, &turn, &answer).await
+            }
+            .await;
+            let event = match outcome {
+                Ok(saved) => json!({"type":"done","messages":saved}),
+                Err(_) => json!({"type":"error"}),
+            };
+            let _ = sender.send(format!("{event}\n")).await;
+        });
+        let body =
+            Body::from_stream(ReceiverStream::new(receiver).map(Ok::<_, std::convert::Infallible>));
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "application/x-ndjson"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            body,
+        )
+            .into_response());
     }
-    #[derive(Deserialize)]
-    struct Content {
-        content: String,
+    let reply = result.json::<Answer>().await.map_err(|_| UNAVAILABLE)?;
+    Ok(Json(commit(&s, &r, &turn, &reply.message.content).await?).into_response())
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    message: Content,
+    #[serde(default)]
+    done: bool,
+}
+#[derive(Deserialize)]
+struct Content {
+    content: String,
+}
+
+async fn read_stream(
+    mut response: reqwest::Response,
+    sender: &mpsc::Sender<String>,
+) -> Result<String, Error> {
+    let mut answer = String::new();
+    let mut line = Vec::new();
+    loop {
+        let chunk = tokio::select! {
+            _=sender.closed()=>return Err(UNAVAILABLE),
+            chunk=response.chunk()=>chunk.map_err(|_|UNAVAILABLE)?.ok_or(UNAVAILABLE)?,
+        };
+        // Network frames can split a JSON line or a multibyte character.
+        for part in chunk.split_inclusive(|&b| b == b'\n') {
+            if line.len() + part.len() > 128 * 1024 {
+                return Err(UNAVAILABLE);
+            }
+            line.extend_from_slice(part);
+            if !line.ends_with(b"\n") {
+                continue;
+            }
+            let event: Answer = serde_json::from_slice(&line).map_err(|_| UNAVAILABLE)?;
+            line.clear();
+            let delta = event.message.content;
+            if answer.len() + delta.len() > 16384 {
+                return Err(UNAVAILABLE);
+            }
+            if !delta.is_empty() {
+                answer.push_str(&delta);
+                let data = json!({"type":"delta","text":delta});
+                sender
+                    .send(format!("{data}\n"))
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+            }
+            if event.done {
+                return Ok(answer);
+            }
+        }
     }
-    let answer = result
-        .json::<Answer>()
-        .await
-        .map_err(|_| UNAVAILABLE)?
-        .message
-        .content;
+}
+
+async fn commit(s: &Store, r: &str, turn: &Turn, answer: &str) -> Result<Vec<Message>, Error> {
     let answer = answer.trim();
     if answer.is_empty() || answer.len() > 16384 {
         return Err(UNAVAILABLE);
     }
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
-    let mut saved = history(&mut tx, &r).await?;
-    if !replay(&saved, &turn)? {
+    let mut saved = history(&mut tx, r).await?;
+    if !replay(&saved, turn)? {
         let draft = format!("turn-{}", turn.turn);
         for (kind, body) in [("Visitor", turn.body.as_str()), ("AI", answer)] {
             if body.is_empty() {
                 continue;
             }
             sqlx::query("INSERT INTO messages(report,author,kind,body,created,draft) VALUES(?,'hintstitch-ai',?,?,?,?)")
-                .bind(&r).bind(kind).bind(body).bind(now()).bind(&draft).execute(&mut *tx).await.map_err(internal)?;
+                .bind(r).bind(kind).bind(body).bind(now()).bind(&draft).execute(&mut *tx).await.map_err(internal)?;
             saved.push(Message {
                 kind: kind.into(),
                 body: body.into(),
@@ -162,5 +239,34 @@ pub async fn chat(
         }
     }
     tx.commit().await.map_err(internal)?;
-    Ok(Json(saved))
+    Ok(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deltas_include_final_content_and_require_completion() {
+        let line = |text, done| format!("{}\n", json!({"message":{"content":text},"done":done}));
+        let prefix = line("Grüß", false);
+        let full = prefix.clone() + &line(" dich!", true);
+        for (body, complete) in [(prefix, false), (full, true)] {
+            let response = reqwest::Response::from(axum::http::Response::new(body));
+            let (tx, mut rx) = mpsc::channel(4);
+            let answer = read_stream(response, &tx).await;
+            assert_eq!(answer.is_ok(), complete);
+            assert_eq!(
+                serde_json::from_str::<Value>(&rx.recv().await.unwrap()).unwrap()["text"],
+                "Grüß"
+            );
+            if complete {
+                assert_eq!(answer.ok().as_deref(), Some("Grüß dich!"));
+                assert_eq!(
+                    serde_json::from_str::<Value>(&rx.recv().await.unwrap()).unwrap()["text"],
+                    " dich!"
+                );
+            }
+        }
+    }
 }

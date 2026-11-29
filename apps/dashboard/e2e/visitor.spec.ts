@@ -218,7 +218,17 @@ test("verified visitor and invited teammate complete a private conversation", as
     const replies = customer
       .getByRole("log", { name: "AI conversation" })
       .locator("article p");
-    await expect(replies).toHaveCount(1, { timeout: 245000 });
+    const streaming = customer.locator("[data-streaming]");
+    await expect(streaming).toBeVisible({ timeout: 245000 });
+    await expect(customer.locator(".typing-dots")).toBeHidden();
+    const first = await streaming.innerText();
+    await expect(customer.getByLabel("Your reply")).toBeVisible({
+      timeout: 245000,
+    });
+    expect(await replies.first().innerText()).toContain(first.trim());
+    expect((await replies.first().innerText()).length).toBeGreaterThan(
+      first.trim().length,
+    );
     expect((await replies.first().innerText()).trim().length).toBeGreaterThan(
       10,
     );
@@ -226,7 +236,12 @@ test("verified visitor and invited teammate complete a private conversation", as
       .getByLabel("Your reply")
       .fill("It disappears after I change the shipping address.");
     await customer.getByRole("button", { name: "Reply to AI" }).click();
-    await expect(replies).toHaveCount(3, { timeout: 245000 });
+    await expect(streaming).toBeVisible({ timeout: 245000 });
+    await expect(customer.locator(".typing-dots")).toBeHidden();
+    await expect(customer.getByLabel("Your reply")).toBeVisible({
+      timeout: 245000,
+    });
+    await expect(replies).toHaveCount(3);
     expect((await replies.last().innerText()).trim().length).toBeGreaterThan(
       10,
     );
@@ -351,7 +366,12 @@ test("expired visitor session preserves the frozen draft across verification", a
         turn === 0 ? "Reviewing your feedback" : "Preparing a reply",
       );
       await expect(activity.locator(".typing-dots")).toBeVisible();
-      if (aiCalls === 1) await route.fulfill({ status: 503 });
+      expect(request.headers().accept).toBe("application/x-ndjson");
+      if (aiCalls === 1)
+        await route.fulfill({
+          contentType: "application/x-ndjson",
+          body: JSON.stringify({ type: "delta", text: "Incomplete" }) + "\n",
+        });
       else {
         const history = [{ kind: "AI", body: "What happened after checkout?" }];
         if (turn === 1)

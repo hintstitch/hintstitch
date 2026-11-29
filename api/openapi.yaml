@@ -26,8 +26,12 @@ paths:
                 locale: {type: string, maxLength: 64}
       responses:
         '200':
-          description: Committed conversation in chronological order, including on an identical retry.
+          description: Committed conversation in chronological order. Request application/x-ndjson via Accept for incremental replies. Replayed turns return the committed JSON snapshot.
           content:
+            application/x-ndjson:
+              schema:
+                type: string
+                description: Each line is a JSON event. A delta carries text. A terminal done carries committed messages. An error or premature EOF requires retrying the same turn.
             application/json:
               schema:
                 type: array
