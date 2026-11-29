@@ -302,7 +302,7 @@ test("expired visitor session preserves the frozen draft across verification", a
     .getByRole("toolbar")
     .getByRole("button", { name: "Comment" })
     .click();
-  await expect(page.getByLabel("Comment", { exact: true })).toHaveValue(
+  await expect(page.getByRole("textbox", { name:"Comment", exact: true })).toHaveValue(
     "Keep this exact comment.",
   );
   await page.getByRole("button", { name: "Send feedback" }).click();
@@ -343,7 +343,7 @@ test("expired visitor session preserves the frozen draft across verification", a
     .getByRole("toolbar")
     .getByRole("button", { name: "Comment" })
     .click();
-  await expect(page.getByLabel("Comment", { exact: true })).toHaveAttribute(
+  await expect(page.getByRole("textbox", { name:"Comment", exact: true })).toHaveAttribute(
     "readonly",
     "",
   );
