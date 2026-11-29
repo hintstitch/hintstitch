@@ -67,7 +67,7 @@ fn address(raw: &str) -> Option<String> {
 }
 pub async fn bootstrap(store: &Store, raw: &str) -> anyhow::Result<()> {
     let email = address(raw).ok_or_else(|| anyhow::anyhow!("invalid administrator email"))?;
-    let mut tx = store.db.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = store.begin_write().await?;
     let current: Option<String> = sqlx::query_scalar("SELECT email FROM administrators LIMIT 1")
         .fetch_optional(&mut *tx)
         .await?;
@@ -75,7 +75,7 @@ pub async fn bootstrap(store: &Store, raw: &str) -> anyhow::Result<()> {
         current.as_ref().is_none_or(|c| c == &email),
         "installation already bootstrapped"
     );
-    sqlx::query("INSERT OR IGNORE INTO administrators VALUES(?)")
+    sqlx::query("INSERT INTO administrators VALUES($1) ON CONFLICT DO NOTHING")
         .bind(email)
         .execute(&mut *tx)
         .await?;
@@ -101,7 +101,7 @@ async fn login(
 ) -> Api<Json<Value>> {
     check_origin(&s.team_origin, &h, &uri, true)?;
     let email = address(&input.email).ok_or(INVALID)?;
-    let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=? UNION SELECT 1 FROM members WHERE email=?)")
+    let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=$1 UNION SELECT 1 FROM members WHERE email=$2)")
         .bind(&email).bind(&email).fetch_one(&s.db).await.map_err(internal)?;
     let id = if allowed {
         s.challenge(TEAM, &s.team_origin, &email)
@@ -131,7 +131,7 @@ async fn verify(
                 .await
                 .map_err(internal)?
                 .ok_or(UNAUTHORIZED)?;
-            sqlx::query("UPDATE members SET accepted=1 WHERE email=?")
+            sqlx::query("UPDATE members SET accepted=1 WHERE email=$1")
                 .bind(visitor.email)
                 .execute(&s.db)
                 .await
@@ -143,8 +143,8 @@ async fn verify(
     }
 }
 #[derive(Serialize)]
-struct Team {
-    email: String,
+pub(crate) struct Team {
+    pub(crate) email: String,
     admin: bool,
     #[serde(skip)]
     token: String,
@@ -172,11 +172,12 @@ impl FromRequestParts<Db> for Team {
             .await
             .map_err(internal)?
             .ok_or(UNAUTHORIZED)?;
-        let admin = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=?)")
-            .bind(&who.email)
-            .fetch_one(&s.db)
-            .await
-            .map_err(internal)?;
+        let admin =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=$1)")
+                .bind(&who.email)
+                .fetch_one(&s.db)
+                .await
+                .map_err(internal)?;
         Ok(Self {
             email: who.email,
             admin,
@@ -189,7 +190,7 @@ impl Team {
         if self.admin { Ok(()) } else { Err(FORBIDDEN) }
     }
     async fn project(&self, s: &Store, p: &str) -> Api<()> {
-        let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND (? OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=? AND accepted=1)))").bind(p).bind(self.admin).bind(&self.email).fetch_one(&s.db).await.map_err(internal)?;
+        let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND ($2 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$3 AND accepted=1)))").bind(p).bind(self.admin).bind(&self.email).fetch_one(&s.db).await.map_err(internal)?;
         if ok { Ok(()) } else { Err(MISSING) }
     }
 }
@@ -197,7 +198,7 @@ async fn me(t: Team) -> Json<Team> {
     Json(t)
 }
 async fn logout(State(s): App, t: Team) -> Api<Response> {
-    sqlx::query("DELETE FROM sessions WHERE digest=?")
+    sqlx::query("DELETE FROM sessions WHERE digest=$1")
         .bind(secrets::hash(&t.token))
         .execute(&s.db)
         .await
@@ -217,7 +218,7 @@ struct Project {
     origin: String,
 }
 async fn projects(State(s): App, t: Team) -> Api<Json<Vec<Project>>> {
-    Ok(Json(sqlx::query_as("SELECT id,origin FROM projects WHERE ? OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=? AND accepted=1) ORDER BY id").bind(t.admin).bind(t.email).fetch_all(&s.db).await.map_err(internal)?))
+    Ok(Json(sqlx::query_as("SELECT id,origin FROM projects WHERE $1 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$2 AND accepted=1) ORDER BY id").bind(t.admin).bind(t.email).fetch_all(&s.db).await.map_err(internal)?))
 }
 async fn save_project(State(s): App, t: Team, Json(p): Json<Project>) -> Api<StatusCode> {
     t.administrator()?;
@@ -234,7 +235,7 @@ async fn save_project(State(s): App, t: Team, Json(p): Json<Project>) -> Api<Sta
         return Err(INVALID);
     }
     sqlx::query(
-        "INSERT INTO projects VALUES(?,?) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin",
+        "INSERT INTO projects VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin",
     )
     .bind(p.id)
     .bind(p.origin)
@@ -251,11 +252,13 @@ struct Member {
 async fn members(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<Member>>> {
     t.administrator()?;
     Ok(Json(
-        sqlx::query_as("SELECT email,accepted FROM members WHERE project=? ORDER BY email")
-            .bind(p)
-            .fetch_all(&s.db)
-            .await
-            .map_err(internal)?,
+        sqlx::query_as(
+            "SELECT email,(accepted=1) AS accepted FROM members WHERE project=$1 ORDER BY email",
+        )
+        .bind(p)
+        .fetch_all(&s.db)
+        .await
+        .map_err(internal)?,
     ))
 }
 async fn invite(
@@ -268,12 +271,13 @@ async fn invite(
     t.project(&s, &p).await?;
     let email = address(&i.email).ok_or(INVALID)?;
     let mut tx = s.db.begin().await.map_err(internal)?;
-    let inserted = sqlx::query("INSERT OR IGNORE INTO members(project,email) VALUES(?,?)")
-        .bind(&p)
-        .bind(&email)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    let inserted =
+        sqlx::query("INSERT INTO members(project,email) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(&p)
+            .bind(&email)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
     if inserted.rows_affected() > 0 {
         enqueue(
             &mut tx,
@@ -302,7 +306,7 @@ async fn revoke(
     Json(i): Json<Email>,
 ) -> Api<StatusCode> {
     t.administrator()?;
-    sqlx::query("DELETE FROM members WHERE project=? AND email=?")
+    sqlx::query("DELETE FROM members WHERE project=$1 AND email=$2")
         .bind(p)
         .bind(address(&i.email).ok_or(INVALID)?)
         .execute(&s.db)
@@ -326,7 +330,7 @@ async fn inbox(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<Re
     t.project(&s, &p).await?;
     Ok(Json(
         sqlx::query_as(&format!(
-            "{SELECT_REPORT} WHERE project=? ORDER BY created DESC,id"
+            "{SELECT_REPORT} WHERE project=$1 ORDER BY created DESC,id"
         ))
         .bind(p)
         .fetch_all(&s.db)
@@ -341,7 +345,7 @@ struct Message {
     created: i64,
 }
 async fn conversation(s: &Store, p: &str, r: &str) -> Api<(Report, Vec<Message>)> {
-    let report = sqlx::query_as(&format!("{SELECT_REPORT} WHERE project=? AND id=?"))
+    let report = sqlx::query_as(&format!("{SELECT_REPORT} WHERE project=$1 AND id=$2"))
         .bind(p)
         .bind(r)
         .fetch_optional(&s.db)
@@ -349,7 +353,7 @@ async fn conversation(s: &Store, p: &str, r: &str) -> Api<(Report, Vec<Message>)
         .map_err(internal)?
         .ok_or(MISSING)?;
     let messages =
-        sqlx::query_as("SELECT kind,body,created FROM messages WHERE report=? ORDER BY id")
+        sqlx::query_as("SELECT kind,body,created FROM messages WHERE report=$1 ORDER BY id")
             .bind(r)
             .fetch_all(&s.db)
             .await
@@ -358,7 +362,7 @@ async fn conversation(s: &Store, p: &str, r: &str) -> Api<(Report, Vec<Message>)
 }
 async fn report_context(s: &Store, p: &str, r: &str) -> Api<Option<crate::capture::Context>> {
     let raw: Option<String> =
-        sqlx::query_scalar("SELECT context FROM reports WHERE project=? AND id=?")
+        sqlx::query_scalar("SELECT context FROM reports WHERE project=$1 AND id=$2")
             .bind(p)
             .bind(r)
             .fetch_one(&s.db)
@@ -389,7 +393,7 @@ async fn status(
     if !hintstitch_core::REPORT_STATUSES.contains(&input.status.as_str()) {
         return Err(INVALID);
     }
-    let updated = sqlx::query("UPDATE reports SET status=? WHERE project=? AND id=?")
+    let updated = sqlx::query("UPDATE reports SET status=$1 WHERE project=$2 AND id=$3")
         .bind(input.status)
         .bind(p)
         .bind(r)
@@ -403,7 +407,7 @@ async fn status(
 }
 async fn image(s: &Store, p: &str, r: &str) -> Api<Response> {
     let bytes: Vec<u8> = sqlx::query_scalar(
-        "SELECT png FROM attachments JOIN reports ON report=id WHERE project=? AND id=?",
+        "SELECT png FROM attachments JOIN reports ON report=id WHERE project=$1 AND id=$2",
     )
     .bind(p)
     .bind(r)
@@ -434,13 +438,13 @@ async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Re
     if !hintstitch_core::valid_reply(&input.body, &input.draft) {
         return Err(INVALID);
     }
-    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
-    let (email,origin):(String,String)=sqlx::query_as("SELECT email,origin FROM reports JOIN projects ON projects.id=project WHERE project=? AND reports.id=?").bind(p).bind(r).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or(MISSING)?;
+    let mut tx = s.begin_write().await.map_err(internal)?;
+    let (email,origin):(String,String)=sqlx::query_as("SELECT email,origin FROM reports JOIN projects ON projects.id=project WHERE project=$1 AND reports.id=$2").bind(p).bind(r).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or(MISSING)?;
     let (kind, author) = team
         .map(|t| ("Team", t.email.as_str()))
         .unwrap_or(("Visitor", email.as_str()));
     let saved: Option<String> = sqlx::query_scalar(
-        "SELECT body FROM messages WHERE report=? AND kind=? AND author=? AND draft=?",
+        "SELECT body FROM messages WHERE report=$1 AND kind=$2 AND author=$3 AND draft=$4",
     )
     .bind(r)
     .bind(kind)
@@ -457,19 +461,21 @@ async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Re
         };
     }
     let time = now();
-    sqlx::query("INSERT INTO messages(report,author,kind,body,created,draft) VALUES(?,?,?,?,?,?)")
-        .bind(r)
-        .bind(author)
-        .bind(kind)
-        .bind(input.body)
-        .bind(time)
-        .bind(input.draft)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    sqlx::query(
+        "INSERT INTO messages(report,author,kind,body,created,draft) VALUES($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(r)
+    .bind(author)
+    .bind(kind)
+    .bind(input.body)
+    .bind(time)
+    .bind(input.draft)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
     if team.is_some() {
         let token = secrets::token();
-        sqlx::query("INSERT INTO conversation_links VALUES(?,?,?)")
+        sqlx::query("INSERT INTO conversation_links VALUES($1,$2,$3)")
             .bind(secrets::hash(&token))
             .bind(r)
             .bind(time + MONTH)
@@ -499,7 +505,7 @@ async fn resolve(
     write: bool,
 ) -> Api<(String, String)> {
     let hash = secrets::hash(token);
-    let (p,r):(String,String)=sqlx::query_as("SELECT project,id FROM reports WHERE (link_digest=? AND link_expires>?) OR id=(SELECT report FROM conversation_links WHERE digest=? AND expires>?)").bind(&hash).bind(now()).bind(&hash).bind(now()).fetch_optional(&s.db).await.map_err(internal)?.ok_or(MISSING)?;
+    let (p,r):(String,String)=sqlx::query_as("SELECT project,id FROM reports WHERE (link_digest=$1 AND link_expires>$2) OR id=(SELECT report FROM conversation_links WHERE digest=$3 AND expires>$4)").bind(&hash).bind(now()).bind(&hash).bind(now()).fetch_optional(&s.db).await.map_err(internal)?.ok_or(MISSING)?;
     project_origin(s, &p, h, uri, write)
         .await
         .map_err(|_| MISSING)?;

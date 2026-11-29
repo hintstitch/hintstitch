@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hintstitch/hintstitch-sdk
-          ref: ${{ vars.HINTSTITCH_SDK_REF || '416e673361ea3a527f6472f46591e9afa8fb8d8a' }}
+          ref: ${{ vars.HINTSTITCH_SDK_REF || '376e3cc5f13e02943d0e7f5a1371a07754e26630' }}
           token: ${{ secrets.HINTSTITCH_SDK_READ_TOKEN || github.token }}
           path: hintstitch-sdk
       - uses: actions/setup-node@v4
@@ -32,3 +32,19 @@ jobs:
         working-directory: hintstitch/apps/dashboard
         env:
           HINTSTITCH_RESTART_TEST: "1"
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: hintstitch
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:test-only@localhost:5432/hintstitch
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --features postgres --locked
+      - run: docker build -f deploy/cloud-run.Dockerfile -t hintstitch-cloud-run .

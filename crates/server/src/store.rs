@@ -1,11 +1,8 @@
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
+use crate::database::{self, Database, Pool};
 use anyhow::Result;
 use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
-use sqlx::{
-    SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-};
 
 use crate::{
     mail::{Mail, enqueue},
@@ -19,10 +16,11 @@ pub fn now() -> i64 {
 }
 
 pub struct Store {
-    pub db: SqlitePool,
+    pub db: Pool,
     pub ai_endpoint: Option<String>,
     pub ai_client: reqwest::Client,
     pub team_origin: String,
+    pub proxy_key: Option<Vec<u8>>,
     pub secrets: Secrets,
 }
 
@@ -38,18 +36,9 @@ impl Store {
         projects: BTreeMap<String, String>,
         secrets: Secrets,
     ) -> Result<Arc<Self>> {
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
-        let db = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await?;
-        sqlx::migrate!().run(&db).await?;
+        let db = database::connect(path).await?;
         for (id, origin) in projects {
-            sqlx::query("INSERT OR IGNORE INTO projects VALUES(?,?)")
+            sqlx::query("INSERT INTO projects VALUES($1,$2) ON CONFLICT DO NOTHING")
                 .bind(id)
                 .bind(origin)
                 .execute(&db)
@@ -65,8 +54,16 @@ impl Store {
                 .build()?,
             team_origin: std::env::var("HINTSTITCH_TEAM_ORIGIN")
                 .unwrap_or_else(|_| "https://team.localhost".into()),
+            proxy_key: std::env::var("HINTSTITCH_PROXY_KEY")
+                .ok()
+                .filter(|key| !key.is_empty())
+                .map(|key| secrets.verifier("customer-proxy", &key)),
             secrets,
         }))
+    }
+
+    pub async fn begin_write(&self) -> sqlx::Result<sqlx::Transaction<'_, Database>> {
+        database::begin_write(&self.db).await
     }
 
     pub async fn challenge(
@@ -75,10 +72,10 @@ impl Store {
         origin: &str,
         email: &str,
     ) -> Result<Option<String>> {
-        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.begin_write().await?;
         let time = now();
         let (count, last): (i64, Option<i64>) = sqlx::query_as(
-            "SELECT count(*), max(issued) FROM challenges WHERE project=? AND email=? AND issued>?",
+            "SELECT count(*), max(issued) FROM challenges WHERE project=$1 AND email=$2 AND issued>$3",
         )
         .bind(project)
         .bind(email)
@@ -91,7 +88,7 @@ impl Store {
         let id = secrets::token();
         let code = secrets::code();
         sqlx::query(
-            "INSERT INTO challenges(id,project,origin,email,verifier,issued) VALUES (?,?,?,?,?,?)",
+            "INSERT INTO challenges(id,project,origin,email,verifier,issued) VALUES ($1,$2,$3,$4,$5,$6)",
         )
         .bind(&id)
         .bind(project)
@@ -120,11 +117,11 @@ impl Store {
         id: &str,
         code: &str,
     ) -> Result<Verification> {
-        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.begin_write().await?;
         let time = now();
         let row: Option<(String, Vec<u8>, i64)> = sqlx::query_as(
             "SELECT email, verifier, attempts FROM challenges
-             WHERE id=? AND project=? AND origin=? AND issued>? AND consumed=0",
+             WHERE id=$1 AND project=$2 AND origin=$3 AND issued>$4 AND consumed=0",
         )
         .bind(id)
         .bind(project)
@@ -139,7 +136,7 @@ impl Store {
             return Ok(Verification::Limited);
         }
         if !self.secrets.verify(id, code, &verifier) {
-            sqlx::query("UPDATE challenges SET attempts=attempts+1 WHERE id=?")
+            sqlx::query("UPDATE challenges SET attempts=attempts+1 WHERE id=$1")
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
@@ -151,18 +148,20 @@ impl Store {
             });
         }
         let session = secrets::token();
-        sqlx::query("UPDATE challenges SET consumed=1 WHERE id=?")
+        sqlx::query("UPDATE challenges SET consumed=1 WHERE id=$1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("INSERT INTO sessions(digest,project,origin,email,expires) VALUES (?,?,?,?,?)")
-            .bind(secrets::hash(&session))
-            .bind(project)
-            .bind(origin)
-            .bind(email)
-            .bind(time + MONTH)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO sessions(digest,project,origin,email,expires) VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(secrets::hash(&session))
+        .bind(project)
+        .bind(origin)
+        .bind(email)
+        .bind(time + MONTH)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(Verification::Session(session))
     }
@@ -174,7 +173,7 @@ impl Store {
         token: &str,
     ) -> Result<Option<Visitor>> {
         let email: Option<String> = sqlx::query_scalar(
-            "SELECT email FROM sessions WHERE digest=? AND project=? AND origin=? AND expires>?",
+            "SELECT email FROM sessions WHERE digest=$1 AND project=$2 AND origin=$3 AND expires>$4",
         )
         .bind(secrets::hash(token))
         .bind(project)
@@ -204,10 +203,10 @@ impl Store {
         context: Option<&str>,
     ) -> Result<SubmitResult> {
         let visitor = submission.visitor;
-        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.begin_write().await?;
         type StoredCapture = (String, String, String, Option<Vec<u8>>, Option<String>);
         let previous: Option<StoredCapture> = sqlx::query_as(
-            "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id),context FROM reports WHERE project=? AND email=? AND submission_key=?",
+            "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id),context FROM reports WHERE project=$1 AND email=$2 AND submission_key=$3",
         )
         .bind(&visitor.project)
         .bind(&visitor.email)
@@ -226,12 +225,12 @@ impl Store {
         let time = now();
         let id = secrets::token();
         let token = secrets::token();
-        let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=?")
+        let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=$1")
             .bind(&visitor.project)
             .fetch_one(&mut *tx)
             .await?;
         let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
         sqlx::query(insert)
             .bind(&id)
             .bind(&visitor.project)
@@ -246,7 +245,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         if let Some(bytes) = png {
-            sqlx::query("INSERT INTO attachments VALUES(?,?)")
+            sqlx::query("INSERT INTO attachments VALUES($1,$2)")
                 .bind(&id)
                 .bind(bytes)
                 .execute(&mut *tx)

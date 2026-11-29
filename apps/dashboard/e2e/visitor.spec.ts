@@ -1,3 +1,4 @@
+import { readFinalizedReport } from "./plugin";
 import {
   test,
   expect,
@@ -345,6 +346,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   await expect(teammate.getByText("Mobile Safari.")).toBeVisible({
     timeout: 12000,
   });
+  await readFinalizedReport(teammate, comment, annotated);
   if (process.env.HINTSTITCH_RESTART_TEST === "1") {
     execFileSync("docker", ["compose", "restart"], {
       cwd: "../..",

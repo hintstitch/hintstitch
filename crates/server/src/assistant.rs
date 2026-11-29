@@ -56,9 +56,9 @@ fn replay(history: &[Message], turn: &Turn) -> Result<bool, Error> {
     Ok(true)
 }
 
-async fn history(conn: &mut sqlx::SqliteConnection, r: &str) -> Result<Vec<Message>, Error> {
+async fn history(conn: &mut crate::database::Connection, r: &str) -> Result<Vec<Message>, Error> {
     sqlx::query_as(
-        "SELECT kind,body FROM messages WHERE report=? AND author='hintstitch-ai' ORDER BY id",
+        "SELECT kind,body FROM messages WHERE report=$1 AND author='hintstitch-ai' ORDER BY id",
     )
     .bind(r)
     .fetch_all(conn)
@@ -66,8 +66,8 @@ async fn history(conn: &mut sqlx::SqliteConnection, r: &str) -> Result<Vec<Messa
     .map_err(internal)
 }
 
-async fn is_finalized(conn: &mut sqlx::SqliteConnection, report: &str) -> Result<bool, Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages WHERE report=? AND kind='Handoff')")
+async fn is_finalized(conn: &mut crate::database::Connection, report: &str) -> Result<bool, Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages WHERE report=$1 AND kind='Handoff')")
         .bind(report)
         .fetch_one(conn)
         .await
@@ -92,9 +92,9 @@ pub async fn handoff(
     if input.body.chars().count() > 4096 || input.turn > 24 {
         return Err(INVALID);
     }
-    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
+    let mut tx = s.begin_write().await.map_err(internal)?;
     let owner: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM reports WHERE id=? AND project=? AND email=?)",
+        "SELECT EXISTS(SELECT 1 FROM reports WHERE id=$1 AND project=$2 AND email=$3)",
     )
     .bind(&r)
     .bind(&p)
@@ -110,8 +110,8 @@ pub async fn handoff(
             let draft = format!("turn-{}", input.turn);
             // A reply may already have committed before the widget received its response.
             let saved: Option<String> = sqlx::query_scalar(
-                "SELECT body FROM messages WHERE report=? AND author='hintstitch-ai'
-                 AND kind='Visitor' AND draft=?",
+                "SELECT body FROM messages WHERE report=$1 AND author='hintstitch-ai'
+                 AND kind='Visitor' AND draft=$2",
             )
             .bind(&r)
             .bind(&draft)
@@ -121,7 +121,7 @@ pub async fn handoff(
             if saved.as_deref() != Some(&input.body) {
                 sqlx::query(
                     "INSERT INTO messages(report,author,kind,body,created,draft)
-                             VALUES(?,'handoff','Visitor',?,?,'final')",
+                             VALUES($1,'handoff','Visitor',$2,$3,'final')",
                 )
                 .bind(&r)
                 .bind(input.body)
@@ -133,7 +133,7 @@ pub async fn handoff(
         }
         sqlx::query(
             "INSERT INTO messages(report,author,kind,body,created,draft)
-                     VALUES(?,'handoff','Handoff','Feedback finalized for the team.',?,'final')",
+                     VALUES($1,'handoff','Handoff','Feedback finalized for the team.',$2,'final')",
         )
         .bind(&r)
         .bind(now())
@@ -163,7 +163,7 @@ pub async fn chat(
         return Err(INVALID);
     }
     let (comment, path, context): (String, String, Option<String>) = sqlx::query_as(
-        "SELECT comment,path,context FROM reports WHERE project=? AND email=? AND id=?",
+        "SELECT comment,path,context FROM reports WHERE project=$1 AND email=$2 AND id=$3",
     )
     .bind(p)
     .bind(who.email)
@@ -181,7 +181,7 @@ pub async fn chat(
     }
     let endpoint = s.ai_endpoint.as_deref().ok_or(UNAVAILABLE)?;
     let _permit = CAPACITY.try_acquire().map_err(|_| LIMITED)?;
-    let png: Option<Vec<u8>> = sqlx::query_scalar("SELECT png FROM attachments WHERE report=?")
+    let png: Option<Vec<u8>> = sqlx::query_scalar("SELECT png FROM attachments WHERE report=$1")
         .bind(&r)
         .fetch_optional(&s.db)
         .await
@@ -305,7 +305,7 @@ async fn commit(s: &Store, r: &str, turn: &Turn, answer: &str) -> Result<Vec<Mes
     if answer.is_empty() || answer.len() > 16384 {
         return Err(UNAVAILABLE);
     }
-    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
+    let mut tx = s.begin_write().await.map_err(internal)?;
     if is_finalized(&mut tx, r).await? {
         return Err(FINALIZED);
     }
@@ -316,7 +316,7 @@ async fn commit(s: &Store, r: &str, turn: &Turn, answer: &str) -> Result<Vec<Mes
             if body.is_empty() {
                 continue;
             }
-            sqlx::query("INSERT INTO messages(report,author,kind,body,created,draft) VALUES(?,'hintstitch-ai',?,?,?,?)")
+            sqlx::query("INSERT INTO messages(report,author,kind,body,created,draft) VALUES($1,'hintstitch-ai',$2,$3,$4,$5)")
                 .bind(r).bind(kind).bind(body).bind(now()).bind(&draft).execute(&mut *tx).await.map_err(internal)?;
             saved.push(Message {
                 kind: kind.into(),

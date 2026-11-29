@@ -1,12 +1,13 @@
 use std::{future::Future, sync::Arc, time::Duration};
 
+use crate::database::Database;
 use anyhow::{Context, Result};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor, message::Mailbox,
     transport::smtp::authentication::Credentials,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{Sqlite, Transaction};
+use sqlx::Transaction;
 
 use crate::{
     config::Smtp,
@@ -38,14 +39,14 @@ impl Mail {
 }
 
 pub async fn enqueue(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Database>,
     secrets: &Secrets,
     mail: Mail,
     due: i64,
     expires: i64,
 ) -> Result<()> {
     let envelope = secrets.seal(serde_json::to_vec(&mail)?)?;
-    sqlx::query("INSERT INTO outbox(envelope,due,expires) VALUES (?,?,?)")
+    sqlx::query("INSERT INTO outbox(envelope,due,expires) VALUES ($1,$2,$3)")
         .bind(envelope)
         .bind(due)
         .bind(expires)
@@ -96,35 +97,42 @@ impl Delivery for SmtpDelivery {
     }
 }
 
-/// A single worker owns delivery for this installation. Never hold a DB write lock across SMTP.
+/// Claim a delivery before contacting SMTP. A crashed worker leaves a retryable lease.
 pub async fn deliver_next(store: &Store, transport: &impl Delivery) -> Result<bool> {
     let time = now();
-    sqlx::query("DELETE FROM outbox WHERE expires<=?")
+    sqlx::query("DELETE FROM outbox WHERE expires<=$1")
         .bind(time)
         .execute(&store.db)
         .await?;
+    let mut tx = store.begin_write().await?;
     let next: Option<(i64, Vec<u8>, i64)> = sqlx::query_as(
-        "SELECT id,envelope,attempts FROM outbox WHERE due<=? ORDER BY due,id LIMIT 1",
+        "SELECT id,envelope,attempts FROM outbox WHERE due<=$1 ORDER BY due,id LIMIT 1",
     )
     .bind(time)
-    .fetch_optional(&store.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some((id, mut envelope, attempts)) = next else {
         return Ok(false);
     };
+    sqlx::query("UPDATE outbox SET due=$1 WHERE id=$2")
+        .bind(time + 120)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     let result = async {
         let mail = serde_json::from_slice(&store.secrets.open(&mut envelope)?)?;
         transport.send(mail).await
     }
     .await;
     if result.is_ok() {
-        sqlx::query("DELETE FROM outbox WHERE id=?")
+        sqlx::query("DELETE FROM outbox WHERE id=$1")
             .bind(id)
             .execute(&store.db)
             .await?;
     } else {
         let delay = (5_i64 << attempts.min(10)).min(3600);
-        sqlx::query("UPDATE outbox SET attempts=attempts+1,due=? WHERE id=?")
+        sqlx::query("UPDATE outbox SET attempts=attempts+1,due=$1 WHERE id=$2")
             .bind(now() + delay)
             .bind(id)
             .execute(&store.db)

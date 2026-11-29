@@ -734,3 +734,5 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
     assert_eq!(requests[1]["messages"][3]["content"], "Apply the discount");
     worker.abort();
 }
+
+mod plugin;

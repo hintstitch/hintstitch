@@ -1,0 +1,10 @@
+.gcloudignore
+.git
+.gitignore
+#!include:.gitignore
+**/node_modules/
+**/dist/
+**/test-results/
+.env*
+*.sqlite3*
+hintstitch.toml

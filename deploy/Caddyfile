@@ -1,6 +1,12 @@
 https://team.localhost {
     tls internal
-    handle /team/api/* {
+    header /oauth/authorize {
+        Content-Security-Policy "frame-ancestors 'none'"
+        Referrer-Policy no-referrer
+        Cache-Control no-store
+    }
+    @teamApi path /team/api/* /mcp /oauth/token /oauth/register /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource/mcp
+    handle @teamApi {
         reverse_proxy server:8080
     }
     handle {

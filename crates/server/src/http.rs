@@ -40,6 +40,7 @@ pub fn router(store: Arc<Store>) -> Router {
             post(crate::assistant::handoff),
         )
         .merge(crate::workspace::routes())
+        .merge(crate::plugin_auth::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(store)
 }
@@ -100,13 +101,29 @@ pub(crate) async fn project_origin(
     uri: &Uri,
     write: bool,
 ) -> Result<String, Error> {
-    let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=?")
+    let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=$1")
         .bind(project)
         .fetch_optional(&store.db)
         .await
         .map_err(internal)?
         .ok_or(MISSING)?;
-    check_origin(&origin, headers, uri, write)?;
+    // Managed HTTPS upstreams require their own Host. Only an authenticated
+    // customer proxy can assert the public application host.
+    if let Some(host) = headers.get("x-hintstitch-host") {
+        let key = headers
+            .get("x-hintstitch-key")
+            .and_then(|v| v.to_str().ok())
+            .ok_or(FORBIDDEN)?;
+        let digest = store.proxy_key.as_deref().ok_or(FORBIDDEN)?;
+        if !store.secrets.verify("customer-proxy", key, digest) {
+            return Err(FORBIDDEN);
+        }
+        let mut forwarded = headers.clone();
+        forwarded.insert(header::HOST, host.clone());
+        check_origin(&origin, &forwarded, &Uri::from_static("/"), write)?;
+    } else {
+        check_origin(&origin, headers, uri, write)?;
+    }
     Ok(origin)
 }
 pub(crate) async fn visitor(

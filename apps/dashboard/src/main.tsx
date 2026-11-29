@@ -1,3 +1,4 @@
+import { PluginConsent } from "./plugin-consent";
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -128,6 +129,8 @@ function App() {
   });
   if (user.isPending) return <p className="empty">Loading workspace…</p>;
   if (user.error) return <ErrorLine error={user.error} />;
+  if (user.data && location.pathname === "/oauth/authorize")
+    return <PluginConsent email={user.data.email} />;
   return user.data ? <Workspace user={user.data} /> : <Login />;
 }
 createRoot(document.getElementById("root")!).render(
