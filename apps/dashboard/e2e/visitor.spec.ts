@@ -67,8 +67,12 @@ async function signIn(
     await page.getByLabel("Digit 1 of 6").pressSequentially(code);
   else {
     await page.bringToFront();
-    const input = page.getByLabel("Verification code");
-    await input.fill(code.slice(0, 2));
+    const digits = page
+      .getByRole("group", { name: "Verification code" })
+      .getByRole("textbox");
+    await expect(digits).toHaveCount(6);
+    await digits.first().pressSequentially(code.slice(0, 2));
+    await expect(digits.nth(2)).toBeFocused();
     const recheck = page.waitForResponse(
       (r) =>
         r.url().endsWith("/team/api/sessions") &&
@@ -78,9 +82,22 @@ async function signIn(
       window.dispatchEvent(new Event("visibilitychange")),
     );
     await recheck;
-    await expect(input).toHaveValue(code.slice(0, 2));
+    await expect(digits.first()).toHaveValue(code[0]);
+    await expect(digits.nth(1)).toHaveValue(code[1]);
     await page.reload();
-    await input.fill(code);
+    await digits.nth(3).focus();
+    await digits.nth(3).evaluate((field, value) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", value);
+      field.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true }),
+      );
+    }, code);
+    expect(
+      await digits.evaluateAll((fields) =>
+        fields.map((field) => (field as HTMLInputElement).value).join(""),
+      ),
+    ).toBe(code);
     await mailbox?.close();
   }
   await page.getByRole("button", { name: button, exact: true }).click();

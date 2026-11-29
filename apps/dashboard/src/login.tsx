@@ -1,16 +1,26 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { api } from "./data";
 import { Brand, Form } from "./forms";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { mountVerificationCode } from "../../../../hintstitch-sdk/packages/browser/src/verification-code";
+
 const challengeKey = "hintstitch.team.challenge";
 
 export function Login() {
   const [email, setEmail] = useState(""),
-    [code, setCode] = useState(""),
     [id, setId] = useState(() => sessionStorage.getItem(challengeKey) ?? "");
+  const readCode = useRef<() => string>(() => "");
+  const mountDigits = useCallback((group: HTMLFieldSetElement | null) => {
+    if (!group) return;
+    readCode.current = mountVerificationCode(group);
+    return () => {
+      group.querySelectorAll("input").forEach((digit) => digit.remove());
+      readCode.current = () => "";
+    };
+  }, []);
   const cache = useQueryClient();
   return (
     <main className="login">
@@ -33,7 +43,10 @@ export function Login() {
               sessionStorage.setItem(challengeKey, challengeId);
               setId(challengeId);
             } else {
-              await api("sessions", "POST", { challengeId: id, code });
+              await api("sessions", "POST", {
+                challengeId: id,
+                code: readCode.current(),
+              });
               sessionStorage.removeItem(challengeKey);
               await cache.invalidateQueries({ queryKey: ["sessions"] });
             }
@@ -41,19 +54,13 @@ export function Login() {
         >
           {(busy) => (
             <>
-              <label>
-                {id ? "Verification code" : "Email address"}
-                {id ? (
-                  <Input
-                    autoFocus
-                    autoComplete="one-time-code"
-                    inputMode="numeric"
-                    pattern="[0-9]{6}"
-                    value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    required
-                  />
-                ) : (
+              {id ? (
+                <fieldset ref={mountDigits} className="verification-digits">
+                  <legend>Verification code</legend>
+                </fieldset>
+              ) : (
+                <label>
+                  Email address
                   <Input
                     type="email"
                     value={email}
@@ -61,8 +68,8 @@ export function Login() {
                     required
                     autoComplete="email"
                   />
-                )}
-              </label>
+                </label>
+              )}
               <Button disabled={busy}>
                 {id ? "Sign in" : "Email me a code"} <ArrowUpRight />
               </Button>
@@ -74,7 +81,6 @@ export function Login() {
                   onClick={() => {
                     sessionStorage.removeItem(challengeKey);
                     setId("");
-                    setCode("");
                   }}
                 >
                   Change email

@@ -328,6 +328,29 @@ figcaption {
   place-items: center;
   background: #f6f6fb;
 }
+.verification-digits {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
+  min-width: 0;
+}
+.verification-digits legend {
+  margin-bottom: 7px;
+}
+.verification-digits input {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  border: 1px solid var(--color-input);
+  border-radius: 7px;
+  text-align: center;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.verification-digits input:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+}
 .login section {
   display: grid;
   gap: 15px;
