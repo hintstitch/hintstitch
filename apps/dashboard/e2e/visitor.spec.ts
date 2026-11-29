@@ -120,12 +120,16 @@ test("verified visitor and invited teammate complete a private conversation", as
       callback(null);
     };
   });
-  await customer.getByRole("button", { name: "Send", exact: true }).click();
+  await customer
+    .getByRole("button", { name: "Send & chat with AI", exact: true })
+    .click();
   await expect(customer.getByRole("alert")).toContainText(
     "still send a text report",
   );
   await customer.getByRole("button", { name: "Back to tools" }).click();
-  await customer.getByRole("button", { name: "Send", exact: true }).click();
+  await customer
+    .getByRole("button", { name: "Send & chat with AI", exact: true })
+    .click();
   const preview = customer.getByAltText("Screenshot preview");
   await expect(preview).toBeVisible();
   const bytes = await preview.evaluate(async (img: HTMLImageElement) =>
@@ -146,7 +150,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   await expect(customer.locator(".page-marks rect")).toHaveCount(1);
   await customer.getByLabel("Comment text").fill("Check this heading.");
   await customer.getByRole("button", { name: "Done", exact: true }).click();
-  await customer.getByRole("button", { name: "Send" }).click();
+  await customer.getByRole("button", { name: "Send & chat with AI" }).click();
   await expect(customer.getByText("h1 · Check this heading.")).toBeVisible();
   await expect(preview).toBeVisible();
   const heading = (await customer
@@ -171,7 +175,9 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.mouse.down();
   await customer.mouse.move(100, 40, { steps: 8 });
   await customer.mouse.up();
-  await customer.getByRole("button", { name: "Send", exact: true }).click();
+  await customer
+    .getByRole("button", { name: "Send & chat with AI", exact: true })
+    .click();
   const annotated = PNG.sync.read(
     Buffer.from(
       await preview.evaluate(async (img: HTMLImageElement) =>
@@ -356,13 +362,19 @@ test("expired visitor session preserves the frozen draft across verification", a
   });
   await page.goto(demo + "/?private=omitted#secret");
   await page.getByRole("button", { name: "Give feedback" }).click();
-  await page.getByRole("toolbar").getByRole("button", { name: "Send" }).click();
+  await page
+    .getByRole("toolbar")
+    .getByRole("button", { name: "Send & chat with AI" })
+    .click();
   await page
     .getByLabel("General comment", { exact: true })
     .fill("Keep this exact comment.");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Give feedback" }).click();
-  await page.getByRole("toolbar").getByRole("button", { name: "Send" }).click();
+  await page
+    .getByRole("toolbar")
+    .getByRole("button", { name: "Send & chat with AI" })
+    .click();
   await expect(
     page.getByRole("textbox", { name: "General comment", exact: true }),
   ).toHaveValue("Keep this exact comment.");
@@ -400,7 +412,10 @@ test("expired visitor session preserves the frozen draft across verification", a
   });
   expect(centered).toBe(true);
   await page.getByRole("button", { name: "Verify code" }).click();
-  await page.getByRole("toolbar").getByRole("button", { name: "Send" }).click();
+  await page
+    .getByRole("toolbar")
+    .getByRole("button", { name: "Send & chat with AI" })
+    .click();
   await expect(
     page.getByRole("textbox", { name: "General comment", exact: true }),
   ).toHaveAttribute("readonly", "");
@@ -454,6 +469,13 @@ test("toolbar replaces its launcher and grows left from the same corner", async 
   expect((await dialog.boundingBox())!.x).toBeLessThan(compact.x);
   await page.setViewportSize({ width: 390, height: 780 });
   await expect.poll(rightEdge).toBe(390 - (788 - initial.x - initial.width));
+  const action = toolbar.getByRole("button", {
+    name: "Send & chat with AI",
+    exact: true,
+  });
+  await expect(
+    action.getByText("Send & chat with AI", { exact: true }),
+  ).toBeInViewport({ ratio: 1 });
   await toolbar.getByRole("button", { name: "Close feedback" }).click();
   await expect(launcher).toBeVisible();
   await expect(launcher).toBeFocused();
@@ -498,7 +520,7 @@ test("selecting a live control pins it without activating it", async ({
   await expect(page.getByLabel("Comment text")).toHaveValue("First version");
   await page.getByLabel("Comment text").fill("Updated page note");
   await page.getByLabel("Comment text").press("Enter");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send & chat with AI" }).click();
   await expect(page.getByAltText("Screenshot preview")).toBeVisible();
   await expect(page.getByRole("listitem")).toHaveText([
     "button · Discount is missing.",
