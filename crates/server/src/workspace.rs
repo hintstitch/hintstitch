@@ -319,8 +319,9 @@ struct Report {
     path: String,
     created: i64,
     image: bool,
+    finalized: bool,
 }
-const SELECT_REPORT: &str = "SELECT id,email,comment,status,path,created,EXISTS(SELECT 1 FROM attachments WHERE report=reports.id) AS image FROM reports";
+const SELECT_REPORT: &str = "SELECT id,email,comment,status,path,created,EXISTS(SELECT 1 FROM attachments WHERE report=reports.id) AS image,EXISTS(SELECT 1 FROM messages WHERE report=reports.id AND kind='Handoff') AS finalized FROM reports";
 async fn inbox(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<Report>>> {
     t.project(&s, &p).await?;
     Ok(Json(

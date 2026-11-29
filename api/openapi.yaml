@@ -6,6 +6,27 @@ info:
 servers:
   - url: /feedback/v1
 paths:
+  /projects/{projectId}/feedback/{report}/handoff:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - {in: path, name: report, required: true, schema: {type: string}}
+    post:
+      operationId: finalizeFeedback
+      description: Finalize the verified visitor’s report for team review and close its AI conversation. Human replies remain available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [turn, body]
+              properties:
+                turn: {type: integer, minimum: 0, maximum: 24}
+                body: {type: string, maxLength: 4096, description: Optional final note or pending visitor reply.}
+      responses:
+        '204': {description: Handoff committed or already completed.}
+        '401': {description: Visitor verification required.}
+        '404': {description: Unknown or inaccessible report.}
   /projects/{projectId}/feedback/{report}/assistant:
     parameters:
       - $ref: '#/components/parameters/ProjectId'

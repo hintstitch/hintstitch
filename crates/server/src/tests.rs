@@ -652,7 +652,7 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
             .await
             .unwrap();
     }
-    let app = router(store);
+    let app = router(store.clone());
     let path = format!("/feedback/v1/projects/a/feedback/{report}/assistant");
     let first = Some(json!({"turn":0,"body":"","locale":"en"}));
     assert_eq!(
@@ -678,6 +678,46 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
     assert_eq!(
         run(Some(json!({"turn":1,"body":"Another reply"}))).await.0,
         409
+    );
+    let handoff = format!("/feedback/v1/projects/a/feedback/{report}/handoff");
+    let note = Some(json!({"turn":2,"body":"One last detail"}));
+    assert_eq!(
+        request(
+            &app,
+            &handoff,
+            note.clone(),
+            "hintstitch_session=other",
+            "app.test"
+        )
+        .await
+        .0,
+        404
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            request(
+                &app,
+                &handoff,
+                note.clone(),
+                "hintstitch_session=owner",
+                "app.test"
+            )
+            .await
+            .0,
+            204
+        );
+    }
+    assert_eq!(run(Some(json!({"turn":2,"body":"Continue"}))).await.0, 409);
+    let finalized: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE report=? AND author='handoff' ORDER BY id",
+    )
+    .bind(&report)
+    .fetch_all(&store.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        finalized,
+        ["One last detail", "Feedback finalized for the team."]
     );
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 2);

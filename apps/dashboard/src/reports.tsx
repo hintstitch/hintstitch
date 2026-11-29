@@ -169,6 +169,7 @@ export function Reports({ project }: { project: string }) {
             <span>
               <MessageSquare size={13} />
               {r.path || "Feedback"} · {r.status}
+              {r.finalized && " · Finalized"}
             </span>
           </button>
         ))}

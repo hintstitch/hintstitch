@@ -1,6 +1,6 @@
 # Run the complete feedback workflow
 
-Use Docker with Compose v2.17+ (additional build contexts), and place the matching SDK checkout at `../hintstitch-sdk` next to this repository. The build uses both lockfiles and the SDK checkout directly. This server revision is paired with SDK commit `d84bb242be99dfeaae10315b50fc1d78b4fbb8e4`. Run commands below from the server repository.
+Use Docker with Compose v2.17+ (additional build contexts), and place the matching SDK checkout at `../hintstitch-sdk` next to this repository. The build uses both lockfiles and the SDK checkout directly. This server revision is paired with SDK commit `416e673361ea3a527f6472f46591e9afa8fb8d8a`. Run commands below from the server repository.
 
 ## Local HTTPS demo
 
@@ -15,7 +15,7 @@ Import that public root certificate into the development browser's trust store. 
 1. Open [the team inbox](https://team.localhost:8443). Sign in with the bootstrap address and retrieve the code from [Mailpit](http://localhost:8025).
 2. In **Projects**, save project ID `atlas` with origin `https://app.localhost:8443`. In **Members**, invite another email address. Open the team site in a second browser profile to sign in as that member.
 3. Open [the checkout](https://app.localhost:8443). Choose **Give feedback**, verify a visitor address, select an element or capture the viewport, annotate the preview and submit a comment.
-4. After **Send feedback**, the widget opens an AI conversation. The assistant receives the submitted PNG, notes, page path and general comment. Answer any follow-up directly in the widget. Both sides of the exchange appear in the team inbox and the private report.
+4. After **Send feedback**, the widget opens an AI conversation. The assistant receives the submitted PNG, notes, page path and general comment. Answer any follow-up directly in the widget. Choose **Finish & send to team** to finalize the report, including any text in the reply field. The team sees a Finalized marker and can continue the human conversation. Both sides of the exchange appear in the team inbox and the private report.
 5. Open the report in the team inbox. Update its status, then send a reply. Open the private link from the visitor's follow-up email in a separate browser profile and reply. The conversation refreshes in the team inbox.
 6. Run `docker compose restart` and reopen the original private link. Reports, screenshots, conversations and active sessions persist in the SQLite volume. Mailpit is a development inbox and its contents are ephemeral.
 

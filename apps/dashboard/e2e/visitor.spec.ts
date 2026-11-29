@@ -246,6 +246,17 @@ test("verified visitor and invited teammate complete a private conversation", as
       10,
     );
   }
+  if (liveAI)
+    await customer
+      .getByLabel("Your reply")
+      .fill("Please check the mobile checkout first.");
+  await customer.getByRole("button", { name: "Finish & send to team" }).click();
+  await expect(
+    customer.getByRole("heading", { name: "Feedback handed to the team" }),
+  ).toBeVisible();
+  await expect(
+    customer.getByRole("button", { name: "Reply to AI" }),
+  ).toHaveCount(0);
   const link = (await letter(request, visitor, "Your Hintstitch report")).match(
     /https:\/\/\S+/,
   )![0];
@@ -259,6 +270,15 @@ test("verified visitor and invited teammate complete a private conversation", as
   if (liveAI)
     await expect(
       teammate.getByText("It disappears after I change the shipping address.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+  await expect(
+    teammate.getByText("Feedback finalized for the team.", { exact: true }),
+  ).toBeVisible();
+  if (liveAI)
+    await expect(
+      teammate.getByText("Please check the mobile checkout first.", {
         exact: true,
       }),
     ).toBeVisible();
@@ -340,6 +360,7 @@ test("expired visitor session preserves the frozen draft across verification", a
   page,
 }) => {
   let aiCalls = 0;
+  let handoffCalls = 0;
   const submissions: { key: string; comment: string; path: string }[] = [];
   await page.route("**/feedback/v1/projects/atlas/**", async (route) => {
     const request = route.request();
@@ -358,6 +379,13 @@ test("expired visitor session preserves the frozen draft across verification", a
           ? { status: 401 }
           : { status: 201, json: { feedbackId: "receipt-1" } },
       );
+    } else if (request.url().endsWith("/handoff")) {
+      handoffCalls++;
+      expect(request.postDataJSON()).toEqual({
+        turn: 2,
+        body: "Include this final note.",
+      });
+      await route.fulfill({ status: handoffCalls === 1 ? 503 : 204 });
     } else if (request.url().endsWith("/assistant")) {
       aiCalls++;
       const { turn, body } = request.postDataJSON();
@@ -461,6 +489,13 @@ test("expired visitor session preserves the frozen draft across verification", a
     "The confirmation was missing.",
   );
   await expect(page.getByRole("status")).toHaveCount(0);
+  await page.getByLabel("Your reply").fill("Include this final note.");
+  await page.getByRole("button", { name: "Finish & send to team" }).click();
+  await page.getByRole("button", { name: "Retry handoff" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Feedback handed to the team" }),
+  ).toBeVisible();
+  expect(handoffCalls).toBe(2);
   expect(aiCalls).toBe(3);
   expect(submissions).toHaveLength(2);
   expect(submissions[0]).toEqual(submissions[1]);
@@ -641,9 +676,7 @@ test("streaming follows the latest text and preserves a visitor's reading positi
   await expect(jump).not.toHaveAttribute("data-unread", "");
   const paused = await position();
   await chunk("Reading above\n");
-  await expect(jump).toHaveAccessibleDescription(
-    "Unread reply text below",
-  );
+  await expect(jump).toHaveAccessibleDescription("Unread reply text below");
   await expect(jump).toHaveAttribute("data-unread", "");
   expect(await position()).toBe(paused);
   await jump.click();

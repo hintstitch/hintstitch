@@ -15,6 +15,7 @@ export interface Report {
   path: string;
   created: number;
   image: boolean;
+  finalized: boolean;
 }
 export interface Thread {
   context?: {

@@ -35,6 +35,10 @@ pub fn router(store: Arc<Store>) -> Router {
             "/feedback/v1/projects/{project}/feedback/{report}/assistant",
             post(crate::assistant::chat),
         )
+        .route(
+            "/feedback/v1/projects/{project}/feedback/{report}/handoff",
+            post(crate::assistant::handoff),
+        )
         .merge(crate::workspace::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(store)
