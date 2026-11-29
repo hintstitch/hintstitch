@@ -568,3 +568,85 @@ test("selecting a live control pins it without activating it", async ({
   expect(await send.boundingBox()).toEqual(initial);
   await expect(page.getByLabel("General comment")).toHaveValue("");
 });
+
+test("streaming follows the latest text and preserves a visitor's reading position", async ({
+  page,
+}) => {
+  await page.route("**/projects/atlas/sessions", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("**/projects/atlas/feedback", (route) =>
+    route.fulfill({ status: 201, json: { feedbackId: "scroll-test" } }),
+  );
+  await page.goto(demo);
+  await page.evaluate(() => {
+    const fetchPage = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith("/assistant")) return fetchPage(input, init);
+      let answer = "";
+      const stream = new ReadableStream({
+        start(controller) {
+          const encoder = new TextEncoder();
+          const emit = (event: unknown) =>
+            controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+          window.addEventListener("test-chat-delta", (event) => {
+            const text = (event as CustomEvent<string>).detail;
+            answer += text;
+            emit({ type: "delta", text });
+          });
+          window.addEventListener(
+            "test-chat-done",
+            () => {
+              emit({ type: "done", messages: [{ kind: "AI", body: answer }] });
+              controller.close();
+            },
+            { once: true },
+          );
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, {
+          headers: { "Content-Type": "application/x-ndjson" },
+        }),
+      );
+    };
+  });
+  await page.getByRole("button", { name: "Give feedback" }).click();
+  await page.getByRole("button", { name: "Send & chat with AI" }).click();
+  await page
+    .getByRole("button", { name: "Send feedback", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText("Reviewing");
+  const log = page.getByRole("log");
+  const position = () => log.evaluate((el) => el.scrollTop);
+  const gap = () =>
+    log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const chunk = async (text: string) => {
+    await page.evaluate(
+      (detail) =>
+        window.dispatchEvent(new CustomEvent("test-chat-delta", { detail })),
+      text,
+    );
+    await expect(log).toContainText(text.trim().split("\n").pop()!);
+  };
+  await chunk("First line\n".repeat(50) + "Initial bottom\n");
+  await expect.poll(position).toBeGreaterThan(0);
+  await chunk("Next line\n".repeat(12) + "Following\n");
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await log.hover();
+  await page.mouse.wheel(0, -180);
+  await expect.poll(gap).toBeGreaterThan(100);
+  const paused = await position();
+  await chunk("Reading above\n");
+  expect(await position()).toBe(paused);
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await chunk("Following again\n");
+  expect(await gap()).toBeLessThanOrEqual(1);
+  await page.mouse.wheel(0, -180);
+  await expect.poll(gap).toBeGreaterThan(100);
+  const beforeCompletion = await position();
+  await page.evaluate(() => window.dispatchEvent(new Event("test-chat-done")));
+  await expect(page.getByLabel("Your reply")).toBeVisible();
+  expect(await position()).toBe(beforeCompletion);
+});
