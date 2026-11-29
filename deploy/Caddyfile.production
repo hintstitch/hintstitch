@@ -1,0 +1,10 @@
+{$TEAM_DOMAIN} {
+    handle /team/api/* {
+        reverse_proxy server:8080
+    }
+    handle {
+        root * /srv/team
+        try_files {path} /index.html
+        file_server
+    }
+}

@@ -421,3 +421,151 @@ async fn rejected_challenge_requests_return_contract_errors_without_queuing_mail
             .unwrap();
     assert_eq!(counts, (0, 0));
 }
+
+#[tokio::test]
+async fn migrates_v01_receipts_and_private_links() {
+    use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+    use sqlx::{SqlitePool, migrate::Migrator, sqlite::SqliteConnectOptions};
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("legacy.sqlite");
+    let db = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&file)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let mut legacy: Migrator = sqlx::migrate!();
+    legacy.migrations = legacy.migrations[..1].to_vec().into();
+    legacy.run(&db).await.unwrap();
+    sqlx::query("INSERT INTO reports VALUES ('existing','a','one@app.test','draft','Original feedback',1,?,?)")
+        .bind(crate::secrets::hash("original-link")).bind(crate::store::now()+3600).execute(&db).await.unwrap();
+    db.close().await;
+    let store = open(&file).await;
+    let visitor = Visitor {
+        project: "a".into(),
+        email: "one@app.test".into(),
+    };
+    let result = store
+        .submit(Submission::new(&visitor, "draft", "Original feedback").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(result, SubmitResult::Accepted("existing".into()));
+    let (status, _, body) = request(
+        &router(store),
+        "/feedback/reports/original-link",
+        None,
+        "",
+        "app.test",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(body.contains("Original feedback"));
+    assert!(body.contains("Open"));
+}
+
+#[tokio::test]
+async fn tenant_scope_applies_to_messages_and_images_even_for_known_report_ids() {
+    use hintstitch_core::{Submission, SubmitResult, Visitor};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let v = Visitor {
+        project: "b".into(),
+        email: "v@app.test".into(),
+    };
+    let SubmitResult::Accepted(id) = store
+        .submit_with_capture(
+            Submission::new(&v, "draft", "Private comment").unwrap(),
+            "/checkout",
+            Some(b"stored image"),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    sqlx::query("INSERT INTO members VALUES ('a','staff@app.test',1)")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions VALUES (?,'@team',?,'staff@app.test',?)")
+        .bind(crate::secrets::hash("staff"))
+        .bind(&store.team_origin)
+        .bind(crate::store::now() + 60)
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let app = router(store);
+    for p in ["a", "b"] {
+        for suffix in ["", "/image", "/messages"] {
+            let path = format!("/team/api/projects/{p}/reports/{id}{suffix}");
+            let body = (suffix == "/messages").then(|| json!({"body":"a reply","draft":"draft"}));
+            assert_eq!(
+                request(&app, &path, body, "hintstitch_team=staff", "team.localhost")
+                    .await
+                    .0,
+                404
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
+    use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    let v = Visitor {
+        project: "a".into(),
+        email: "v@app.test".into(),
+    };
+    let SubmitResult::Accepted(id) = store
+        .submit(Submission::new(&v, "draft", "Original").unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    crate::workspace::bootstrap(&store, "staff@app.test")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions VALUES (?,'@team',?,'staff@app.test',?)")
+        .bind(crate::secrets::hash("staff"))
+        .bind(&store.team_origin)
+        .bind(crate::store::now() + 60)
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let app = router(store.clone());
+    let path = format!("/team/api/projects/a/reports/{id}/messages");
+    let send = || {
+        request(
+            &app,
+            &path,
+            Some(json!({"body":"Which browser?","draft":"reply-1"})),
+            "hintstitch_team=staff",
+            "team.localhost",
+        )
+    };
+    sqlx::query(
+        "CREATE TRIGGER fail BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'fail'); END",
+    )
+    .execute(&store.db)
+    .await
+    .unwrap();
+    assert_eq!(send().await.0, 500);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+        .fetch_one(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    sqlx::query("DROP TRIGGER fail")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(send(), send());
+    assert_eq!(first.0, 204);
+    assert_eq!(second.0, 204);
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM conversation_links),(SELECT count(*) FROM outbox)").fetch_one(&store.db).await.unwrap();
+    assert_eq!(counts, (1, 1, 2));
+}

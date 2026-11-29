@@ -1,0 +1,285 @@
+import {
+  test,
+  expect,
+  type Page,
+  type APIRequestContext,
+} from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdir } from "node:fs/promises";
+import { PNG } from "pngjs";
+
+const team = "https://team.localhost:8443",
+  demo = "https://app.localhost:8443",
+  mail = "http://127.0.0.1:8025/api/v1";
+async function letter(
+  request: APIRequestContext,
+  email: string,
+  subject: string,
+  exclude = "",
+) {
+  let body = "";
+  await expect
+    .poll(
+      async () => {
+        const result = await request.get(mail + "/messages?limit=100");
+        const row = (await result.json()).messages.find(
+          (m: any) =>
+            m.ID !== exclude &&
+            m.Subject === subject &&
+            m.To.some((a: any) => a.Address === email),
+        );
+        if (row)
+          body = (await (await request.get(mail + "/message/" + row.ID)).json())
+            .Text;
+        return body;
+      },
+      { timeout: 30000 },
+    )
+    .not.toBe("");
+  return body;
+}
+async function signIn(
+  page: Page,
+  request: APIRequestContext,
+  email: string,
+  button: string,
+) {
+  const old = (
+    await (await request.get(mail + "/messages?limit=100")).json()
+  ).messages.find(
+    (m: any) =>
+      m.Subject === "Hintstitch verification code" &&
+      m.To.some((a: any) => a.Address === email),
+  );
+  await page.getByLabel("Email address").fill(email);
+  await page.getByRole("button", { name: "Email me a code" }).click();
+  const body = await letter(
+    request,
+    email,
+    "Hintstitch verification code",
+    old?.ID,
+  );
+  await page.getByLabel("Verification code").fill(body.match(/\b\d{6}\b/)![0]);
+  await page.getByRole("button", { name: button, exact: true }).click();
+}
+test("verified visitor and invited teammate complete a private conversation", async ({
+  browser,
+  page,
+  request,
+}) => {
+  const stamp = Date.now(),
+    member = "member" + stamp + "@example.org",
+    visitor = "visitor" + stamp + "@example.org";
+  const admin = process.env.HINTSTITCH_TEST_ADMIN ?? "admin@example.org";
+  await page.goto(team);
+  await signIn(page, request, admin, "Sign in");
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByLabel("Project ID").fill("atlas");
+  await page.getByLabel("HTTPS origin").fill(demo);
+  await page.getByRole("button", { name: "Save project" }).click();
+  await expect(page.locator(".record")).toContainText(demo);
+  await page.getByRole("button", { name: "Members", exact: true }).click();
+  await page.getByLabel("Member email").fill(member);
+  await page.getByRole("button", { name: "Send invitation" }).click();
+  await letter(request, member, "Your Hintstitch invitation");
+  const teammate = await browser.newPage({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 820 },
+  });
+  await teammate.goto(team);
+  await signIn(teammate, request, member, "Sign in");
+  await expect(
+    teammate.getByText("Team inbox", { exact: false }).first(),
+  ).toBeVisible();
+  const customer = await browser.newPage({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 700, height: 620 },
+  });
+  await customer.goto(demo + "/?secret=omit#fragment");
+  await customer.evaluate(() => scrollTo(0, 100));
+  await expect(customer.locator("[data-hintstitch-widget]")).toHaveCount(1);
+  const rect = await customer.locator("input").first().boundingBox();
+  await customer.getByRole("button", { name: "Give feedback" }).focus();
+  await customer.keyboard.press("Enter");
+  await signIn(customer, request, visitor, "Verify code");
+  await customer.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback) {
+      HTMLCanvasElement.prototype.toBlob = original;
+      callback(null);
+    };
+  });
+  await customer.getByRole("button", { name: "Capture viewport" }).click();
+  await expect(customer.getByRole("alert")).toContainText(
+    "still send a text report",
+  );
+  await customer.getByRole("button", { name: "Capture viewport" }).click();
+  const preview = customer.getByAltText("Screenshot preview");
+  await expect(preview).toBeVisible();
+  const bytes = await preview.evaluate(async (img: HTMLImageElement) =>
+    Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())),
+  );
+  const png = PNG.sync.read(Buffer.from(bytes));
+  const offset =
+    4 *
+    (Math.floor(rect!.y + rect!.height / 2) * png.width +
+      Math.floor(rect!.x + rect!.width / 2));
+  expect([...png.data.subarray(offset, offset + 3)]).toEqual([52, 57, 74]);
+  await customer.getByRole("button", { name: "Remove screenshot" }).click();
+  await expect(preview).toHaveCount(0);
+  await customer.getByRole("button", { name: "Select element" }).click();
+  await customer.getByRole("heading", { name: "Checkout" }).click();
+  await expect(preview).toBeVisible();
+  const box = (await preview.boundingBox())!;
+  await customer.mouse.move(box.x + 20, box.y + 20);
+  await customer.mouse.down();
+  await customer.mouse.move(box.x + 70, box.y + 40, { steps: 5 });
+  await customer.mouse.up();
+  const comment = "Save button disappears on mobile " + stamp;
+  await customer.getByLabel("Comment", { exact: true }).fill(comment);
+  if (process.env.HINTSTITCH_PREVIEW_DIR) {
+    await mkdir(process.env.HINTSTITCH_PREVIEW_DIR, { recursive: true });
+    await customer.screenshot({
+      path: process.env.HINTSTITCH_PREVIEW_DIR + "/widget.png",
+    });
+  }
+  const feedback = "**/projects/atlas/feedback";
+  await customer.route(
+    feedback,
+    async (route) => {
+      const result = await route.fetch();
+      expect(result.status()).toBe(201);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await customer.getByRole("button", { name: "Send feedback" }).click();
+  await customer.getByRole("button", { name: "Retry submission" }).click();
+  await expect(customer.getByText("Feedback received")).toBeVisible();
+  const link = (await letter(request, visitor, "Your Hintstitch report")).match(
+    /https:\/\/\S+/,
+  )![0];
+  await teammate.getByRole("button", { name: new RegExp(comment) }).click();
+  await expect(
+    teammate.getByAltText("Submitted viewport screenshot"),
+  ).toBeVisible();
+  await teammate.getByLabel("Report status").selectOption("In progress");
+  await teammate
+    .getByPlaceholder("Write a reply…")
+    .fill("Which browser did you use?");
+  await teammate.getByRole("button", { name: "Send reply" }).click();
+  const followup = (
+    await letter(request, visitor, "A reply to your feedback")
+  ).match(/https:\/\/\S+/)![0];
+  const reader = await browser.newPage({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 390, height: 780 },
+  });
+  await reader.goto(followup);
+  await expect(reader.getByText("Which browser did you use?")).toBeVisible();
+  await reader.getByLabel("Your reply").fill("Mobile Safari.");
+  await reader.getByRole("button", { name: "Send reply" }).click();
+  await expect(reader.getByText("Mobile Safari.")).toBeVisible();
+  await reader.goto(link);
+  await expect(reader.getByText("Mobile Safari.")).toBeVisible();
+  await expect(teammate.getByText("Mobile Safari.")).toBeVisible({
+    timeout: 12000,
+  });
+  if (process.env.HINTSTITCH_RESTART_TEST === "1") {
+    execFileSync("docker", ["compose", "restart"], {
+      cwd: "../..",
+      stdio: "pipe",
+    });
+    await expect
+      .poll(
+        async () => {
+          try {
+            return (await reader.goto(link))?.status();
+          } catch {
+            return 0;
+          }
+        },
+        { timeout: 30000 },
+      )
+      .toBe(200);
+    await expect(reader.getByText("Mobile Safari.")).toBeVisible();
+    await expect(reader.getByAltText("Submitted screenshot")).toHaveJSProperty(
+      "naturalWidth",
+      png.width,
+    );
+    await teammate.reload();
+    await expect(teammate.getByText("Mobile Safari.")).toBeVisible();
+  }
+  if (process.env.HINTSTITCH_PREVIEW_DIR) {
+    await teammate.screenshot({
+      path: process.env.HINTSTITCH_PREVIEW_DIR + "/inbox.png",
+    });
+  }
+  await teammate.setViewportSize({ width: 390, height: 780 });
+  await teammate.getByRole("button", { name: new RegExp(comment) }).click();
+  await expect(
+    teammate.getByRole("button", { name: "Inbox", exact: true }).last(),
+  ).toBeVisible();
+  await page
+    .locator(".record")
+    .filter({ hasText: member })
+    .getByRole("button", { name: "Revoke" })
+    .click();
+  await expect(
+    teammate.getByAltText("Submitted viewport screenshot"),
+  ).toHaveCount(0, { timeout: 12000 });
+  await teammate.close();
+  await customer.close();
+  await reader.close();
+});
+
+test("expired visitor session preserves the frozen draft across verification", async ({
+  page,
+}) => {
+  const submissions: { key: string; comment: string; path: string }[] = [];
+  await page.route("**/feedback/v1/projects/atlas/**", async (route) => {
+    const request = route.request();
+    if (request.url().endsWith("/feedback")) {
+      const data = await new Response(
+        new Uint8Array(request.postDataBuffer()!),
+        { headers: { "content-type": request.headers()["content-type"] } },
+      ).formData();
+      submissions.push({
+        key: request.headers()["idempotency-key"],
+        comment: String(data.get("comment")),
+        path: String(data.get("path")),
+      });
+      await route.fulfill(
+        submissions.length === 1
+          ? { status: 401 }
+          : { status: 201, json: { feedbackId: "receipt-1" } },
+      );
+    } else if (request.url().endsWith("/challenges")) {
+      await route.fulfill({ status: 202, json: { challengeId: "test" } });
+    } else await route.fulfill({ status: 204 });
+  });
+  await page.goto(demo + "/?private=omitted#secret");
+  await page.getByRole("button", { name: "Give feedback" }).click();
+  await page
+    .getByLabel("Comment", { exact: true })
+    .fill("Keep this exact comment.");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Give feedback" }).click();
+  await expect(page.getByLabel("Comment", { exact: true })).toHaveValue(
+    "Keep this exact comment.",
+  );
+  await page.getByRole("button", { name: "Send feedback" }).click();
+  await page.getByLabel("Email address").fill("visitor@example.org");
+  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Verification code").fill("123456");
+  await page.getByRole("button", { name: "Verify code" }).click();
+  await expect(page.getByLabel("Comment", { exact: true })).toHaveAttribute(
+    "readonly",
+    "",
+  );
+  await page.getByRole("button", { name: "Retry submission" }).click();
+  await expect(page.getByText("Feedback received")).toBeVisible();
+  expect(submissions).toHaveLength(2);
+  expect(submissions[0]).toEqual(submissions[1]);
+  expect(submissions[0].path).toBe("/");
+});

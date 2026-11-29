@@ -26,7 +26,6 @@ pub struct Smtp {
 
 impl Config {
     pub fn validate(&self) -> Result<()> {
-        ensure!(!self.projects.is_empty(), "configure at least one project");
         for (id, origin) in &self.projects {
             ensure!(
                 !id.is_empty()

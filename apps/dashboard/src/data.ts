@@ -1,0 +1,68 @@
+import { useQuery } from "@tanstack/react-query";
+export interface User {
+  email: string;
+  admin: boolean;
+}
+export interface Project {
+  id: string;
+  origin: string;
+}
+export interface Report {
+  id: string;
+  email: string;
+  comment: string;
+  status: string;
+  path: string;
+  created: number;
+  image: boolean;
+}
+export interface Thread {
+  report: Report;
+  messages: { kind: string; body: string; created: number }[];
+}
+export class HttpError extends Error {
+  constructor(public status: number) {
+    super(
+      (
+        {
+          401: "Sign in to continue.",
+          403: "You do not have access.",
+          404: "This item is unavailable.",
+          409: "This draft has changed.",
+          429: "Too many attempts. Try again later.",
+        } as Record<number, string>
+      )[status] ?? "Request failed. Check the details and try again.",
+    );
+  }
+}
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  const response = await fetch("/team/api/" + path, {
+    method,
+    credentials: "same-origin",
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) throw new HttpError(response.status);
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+export function useResource<T>(path: string, enabled = true, refresh = false) {
+  return useQuery({
+    queryKey: [path],
+    queryFn: () => api<T>(path),
+    enabled,
+    retry: false,
+    refetchInterval: refresh ? 3500 : false,
+  });
+}
+export function date(timestamp: number) {
+  return new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(timestamp * 1000);
+}

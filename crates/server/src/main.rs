@@ -1,8 +1,10 @@
+mod capture;
 mod config;
 mod http;
 mod mail;
 mod secrets;
 mod store;
+mod workspace;
 
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -20,13 +22,24 @@ async fn main() -> Result<()> {
     config.validate()?;
     let key = STANDARD
         .decode(std::env::var("HINTSTITCH_MASTER_KEY").context("missing HINTSTITCH_MASTER_KEY")?)?;
-    let mail = mail::SmtpDelivery::new(&config.smtp)?;
     let store = store::Store::connect(
         &config.database,
         config.projects,
         secrets::Secrets::new(&key)?,
     )
     .await?;
+    if let Some(command) = std::env::args().nth(2) {
+        anyhow::ensure!(command == "bootstrap-admin", "unknown command");
+        workspace::bootstrap(
+            &store,
+            &std::env::args()
+                .nth(3)
+                .context("expected administrator email")?,
+        )
+        .await?;
+        return Ok(());
+    }
+    let mail = mail::SmtpDelivery::new(&config.smtp)?;
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(address=%listener.local_addr()?, "accepting requests");
     let (stop, receiver) = tokio::sync::watch::channel(false);

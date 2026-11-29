@@ -1,3 +1,3 @@
 # Team dashboard
 
-The planned dashboard opens on the selected project's inbox. Opening a report shows the annotated element or sequence, the visitor's comment and the conversation. The two primary actions are asking a follow-up question and updating the status. The visitor receives the question by email and can answer through the personal report link.
+The React + TypeScript application uses Vite, shadcn/ui and React Query. Its same-origin API lives under `/team/api/`. Administrators manage projects and invitations. Project members review submitted screenshots, update status and reply. For the full stack and Playwright walkthrough see [deployment](../../docs/deployment.md).

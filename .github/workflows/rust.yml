@@ -11,3 +11,24 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hintstitch
+      - uses: actions/checkout@v4
+        with:
+          repository: hintstitch/hintstitch-sdk
+          ref: ${{ vars.HINTSTITCH_SDK_REF || 'fe69b771e0c4f43f83d195a4517a0fa178946768' }}
+          token: ${{ secrets.HINTSTITCH_SDK_READ_TOKEN || github.token }}
+          path: hintstitch-sdk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker compose up -d --build && docker compose exec -T server start bootstrap-admin admin@example.org
+        working-directory: hintstitch
+      - run: npm ci && npx playwright install --with-deps chromium && npm run e2e
+        working-directory: hintstitch/apps/dashboard
+        env:
+          HINTSTITCH_RESTART_TEST: "1"

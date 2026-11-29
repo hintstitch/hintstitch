@@ -1,0 +1,30 @@
+services:
+  server:
+    build: .
+    environment:
+      HINTSTITCH_TEAM_ORIGIN: https://team.localhost:8443
+    volumes:
+      - reports:/data
+      - ./deploy/demo.toml:/etc/hintstitch.toml:ro
+    ports:
+      - "127.0.0.1:8025:8025"
+  mailpit:
+    image: axllent/mailpit:v1.27
+    network_mode: service:server
+    environment:
+      MP_SMTP_BIND_ADDR: 127.0.0.1:1025
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+      target: local
+      additional_contexts:
+        sdk: ../hintstitch-sdk
+    ports:
+      - "127.0.0.1:8443:443"
+    depends_on: [server]
+    volumes:
+      - tls:/data
+volumes:
+  reports:
+  tls:

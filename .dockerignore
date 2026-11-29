@@ -1,0 +1,8 @@
+.git
+target
+**/node_modules
+**/dist
+**/test-results
+.env*
+*.sqlite3*
+hintstitch.toml

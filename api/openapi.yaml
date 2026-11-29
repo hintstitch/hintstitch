@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hintstitch browser API
-  version: 0.1.0
+  version: 0.2.0
   description: Email verification and text feedback. Requests use the configured project host. POST requests also require its HTTPS Origin header. Errors carry a JSON error code.
 servers:
   - url: /feedback/v1
@@ -95,6 +95,14 @@ paths:
       requestBody:
         required: true
         content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [comment]
+              properties:
+                comment: {type: string, minLength: 1}
+                path: {type: string, maxLength: 2048, description: URL pathname without query or fragment.}
+                screenshot: {type: string, format: binary, description: Static PNG up to 4 MiB and four million pixels.}
           application/json:
             schema:
               type: object

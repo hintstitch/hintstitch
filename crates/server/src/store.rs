@@ -20,7 +20,7 @@ pub fn now() -> i64 {
 
 pub struct Store {
     pub db: SqlitePool,
-    pub projects: BTreeMap<String, String>,
+    pub team_origin: String,
     pub secrets: Secrets,
 }
 
@@ -46,9 +46,17 @@ impl Store {
             .connect_with(options)
             .await?;
         sqlx::migrate!().run(&db).await?;
+        for (id, origin) in projects {
+            sqlx::query("INSERT OR IGNORE INTO projects VALUES(?,?)")
+                .bind(id)
+                .bind(origin)
+                .execute(&db)
+                .await?;
+        }
         Ok(Arc::new(Self {
             db,
-            projects,
+            team_origin: std::env::var("HINTSTITCH_TEAM_ORIGIN")
+                .unwrap_or_else(|_| "https://team.localhost".into()),
             secrets,
         }))
     }
@@ -176,40 +184,60 @@ impl Store {
 impl FeedbackStore for Store {
     type Error = anyhow::Error;
     async fn submit(&self, submission: Submission<'_>) -> Result<SubmitResult> {
+        self.submit_with_capture(submission, "", None).await
+    }
+}
+impl Store {
+    pub async fn submit_with_capture(
+        &self,
+        submission: Submission<'_>,
+        path: &str,
+        png: Option<&[u8]>,
+    ) -> Result<SubmitResult> {
         let visitor = submission.visitor;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let previous: Option<(String, String)> = sqlx::query_as(
-            "SELECT id, comment FROM reports WHERE project=? AND email=? AND submission_key=?",
+        let previous: Option<(String, String, String, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id) FROM reports WHERE project=? AND email=? AND submission_key=?",
         )
         .bind(&visitor.project)
         .bind(&visitor.email)
         .bind(submission.key())
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some((id, comment)) = previous {
+        if let Some((id, comment, saved_path, saved_png)) = previous {
+            if path != saved_path || png != saved_png.as_deref() {
+                return Ok(SubmitResult::Conflict);
+            }
             return Ok(submission.replay(&comment, id));
         }
         let time = now();
         let id = secrets::token();
         let token = secrets::token();
-        let origin = self
-            .projects
-            .get(&visitor.project)
-            .ok_or_else(|| anyhow::anyhow!("unknown project"))?;
-        sqlx::query(
-            "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
+        let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=?")
+            .bind(&visitor.project)
+            .fetch_one(&mut *tx)
+            .await?;
+        let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        sqlx::query(insert)
             .bind(&id)
-.bind(&visitor.project)
-.bind(&visitor.email)
-.bind(submission.key())
-.bind(submission.comment())
+            .bind(&visitor.project)
+            .bind(&visitor.email)
+            .bind(submission.key())
+            .bind(submission.comment())
             .bind(time)
-.bind(secrets::hash(&token))
-.bind(time + MONTH)
-.execute(&mut *tx)
-.await?;
+            .bind(secrets::hash(&token))
+            .bind(time + MONTH)
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(bytes) = png {
+            sqlx::query("INSERT INTO attachments VALUES(?,?)")
+                .bind(&id)
+                .bind(bytes)
+                .execute(&mut *tx)
+                .await?;
+        }
         enqueue(
             &mut tx,
             &self.secrets,

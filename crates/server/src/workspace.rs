@@ -1,0 +1,589 @@
+use crate::{
+    http::{
+        Error, FORBIDDEN, INVALID, LIMITED, MISSING, UNAUTHORIZED, check_origin, internal,
+        project_origin,
+    },
+    mail::{Mail, enqueue},
+    secrets,
+    store::{MONTH, Store, Verification, now},
+};
+use axum::{
+    Form, Json, Router,
+    extract::{FromRequestParts, OriginalUri, Path, State},
+    http::{HeaderMap, StatusCode, Uri, header, request::Parts},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+type Db = Arc<Store>;
+type App = State<Db>;
+type Api<T> = Result<T, Error>;
+const TEAM: &str = "@team";
+
+pub fn routes() -> Router<Db> {
+    Router::new()
+        .route("/team/api/challenges", post(login))
+        .route("/team/api/sessions", post(verify).get(me).delete(logout))
+        .route("/team/api/projects", get(projects).post(save_project))
+        .route(
+            "/team/api/projects/{p}/members",
+            get(members).post(invite).delete(revoke),
+        )
+        .route("/team/api/projects/{p}/reports", get(inbox))
+        .route(
+            "/team/api/projects/{p}/reports/{r}",
+            get(detail).patch(status),
+        )
+        .route("/team/api/projects/{p}/reports/{r}/image", get(team_image))
+        .route("/team/api/projects/{p}/reports/{r}/messages", post(reply))
+        .route(
+            "/feedback/reports/{token}",
+            get(public_report).post(public_reply),
+        )
+        .route("/feedback/reports/{token}/image", get(public_image))
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+                response
+                    .headers_mut()
+                    .insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+                response
+            },
+        ))
+}
+
+fn address(raw: &str) -> Option<String> {
+    let parsed: lettre::Address = raw.trim().parse().ok()?;
+    Some(format!(
+        "{}@{}",
+        parsed.user(),
+        parsed.domain().to_ascii_lowercase()
+    ))
+}
+pub async fn bootstrap(store: &Store, raw: &str) -> anyhow::Result<()> {
+    let email = address(raw).ok_or_else(|| anyhow::anyhow!("invalid administrator email"))?;
+    let mut tx = store.db.begin_with("BEGIN IMMEDIATE").await?;
+    let current: Option<String> = sqlx::query_scalar("SELECT email FROM administrators LIMIT 1")
+        .fetch_optional(&mut *tx)
+        .await?;
+    anyhow::ensure!(
+        current.as_ref().is_none_or(|c| c == &email),
+        "installation already bootstrapped"
+    );
+    sqlx::query("INSERT OR IGNORE INTO administrators VALUES(?)")
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+#[derive(Deserialize)]
+struct Email {
+    email: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Code {
+    challenge_id: String,
+    code: String,
+}
+
+async fn login(
+    State(s): App,
+    OriginalUri(uri): OriginalUri,
+    h: HeaderMap,
+    Json(input): Json<Email>,
+) -> Api<Json<Value>> {
+    check_origin(&s.team_origin, &h, &uri, true)?;
+    let email = address(&input.email).ok_or(INVALID)?;
+    let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=? UNION SELECT 1 FROM members WHERE email=?)")
+        .bind(&email).bind(&email).fetch_one(&s.db).await.map_err(internal)?;
+    let id = if allowed {
+        s.challenge(TEAM, &s.team_origin, &email)
+            .await
+            .map_err(internal)?
+            .ok_or(LIMITED)?
+    } else {
+        secrets::token()
+    };
+    Ok(Json(json!({"challengeId":id})))
+}
+async fn verify(
+    State(s): App,
+    OriginalUri(uri): OriginalUri,
+    h: HeaderMap,
+    Json(input): Json<Code>,
+) -> Api<Response> {
+    check_origin(&s.team_origin, &h, &uri, true)?;
+    match s
+        .verify(TEAM, &s.team_origin, &input.challenge_id, &input.code)
+        .await
+        .map_err(internal)?
+    {
+        Verification::Session(t) => {
+            let visitor = s
+                .visitor(TEAM, &s.team_origin, &t)
+                .await
+                .map_err(internal)?
+                .ok_or(UNAUTHORIZED)?;
+            sqlx::query("UPDATE members SET accepted=1 WHERE email=?")
+                .bind(visitor.email)
+                .execute(&s.db)
+                .await
+                .map_err(internal)?;
+            Ok((StatusCode::NO_CONTENT,[(header::SET_COOKIE,format!("hintstitch_team={t}; Path=/team/api/; Secure; HttpOnly; SameSite=Strict; Max-Age={MONTH}"))]).into_response())
+        }
+        Verification::Limited => Err(LIMITED),
+        Verification::Invalid => Err(UNAUTHORIZED),
+    }
+}
+#[derive(Serialize)]
+struct Team {
+    email: String,
+    admin: bool,
+    #[serde(skip)]
+    token: String,
+}
+impl FromRequestParts<Db> for Team {
+    type Rejection = Error;
+    async fn from_request_parts(parts: &mut Parts, s: &Db) -> Api<Self> {
+        check_origin(
+            &s.team_origin,
+            &parts.headers,
+            &parts.uri,
+            parts.method != axum::http::Method::GET,
+        )?;
+        let token = parts
+            .headers
+            .get(header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| {
+                v.split(';')
+                    .find_map(|v| v.trim().strip_prefix("hintstitch_team="))
+            })
+            .ok_or(UNAUTHORIZED)?;
+        let who = s
+            .visitor(TEAM, &s.team_origin, token)
+            .await
+            .map_err(internal)?
+            .ok_or(UNAUTHORIZED)?;
+        let admin = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=?)")
+            .bind(&who.email)
+            .fetch_one(&s.db)
+            .await
+            .map_err(internal)?;
+        Ok(Self {
+            email: who.email,
+            admin,
+            token: token.into(),
+        })
+    }
+}
+impl Team {
+    fn administrator(&self) -> Api<()> {
+        if self.admin { Ok(()) } else { Err(FORBIDDEN) }
+    }
+    async fn project(&self, s: &Store, p: &str) -> Api<()> {
+        let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND (? OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=? AND accepted=1)))").bind(p).bind(self.admin).bind(&self.email).fetch_one(&s.db).await.map_err(internal)?;
+        if ok { Ok(()) } else { Err(MISSING) }
+    }
+}
+async fn me(t: Team) -> Json<Team> {
+    Json(t)
+}
+async fn logout(State(s): App, t: Team) -> Api<Response> {
+    sqlx::query("DELETE FROM sessions WHERE digest=?")
+        .bind(secrets::hash(&t.token))
+        .execute(&s.db)
+        .await
+        .map_err(internal)?;
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(
+            header::SET_COOKIE,
+            "hintstitch_team=; Path=/team/api/; Max-Age=0; HttpOnly; Secure; SameSite=Strict",
+        )],
+    )
+        .into_response())
+}
+#[derive(Serialize, Deserialize, sqlx::FromRow)]
+struct Project {
+    id: String,
+    origin: String,
+}
+async fn projects(State(s): App, t: Team) -> Api<Json<Vec<Project>>> {
+    Ok(Json(sqlx::query_as("SELECT id,origin FROM projects WHERE ? OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=? AND accepted=1) ORDER BY id").bind(t.admin).bind(t.email).fetch_all(&s.db).await.map_err(internal)?))
+}
+async fn save_project(State(s): App, t: Team, Json(p): Json<Project>) -> Api<StatusCode> {
+    t.administrator()?;
+    let url = url::Url::parse(&p.origin).map_err(|_| INVALID)?;
+    if p.id.is_empty()
+        || p.id.len() > 80
+        || !p
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || url.scheme() != "https"
+        || url.origin().ascii_serialization() != p.origin
+    {
+        return Err(INVALID);
+    }
+    sqlx::query(
+        "INSERT INTO projects VALUES(?,?) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin",
+    )
+    .bind(p.id)
+    .bind(p.origin)
+    .execute(&s.db)
+    .await
+    .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Serialize, sqlx::FromRow)]
+struct Member {
+    email: String,
+    accepted: bool,
+}
+async fn members(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<Member>>> {
+    t.administrator()?;
+    Ok(Json(
+        sqlx::query_as("SELECT email,accepted FROM members WHERE project=? ORDER BY email")
+            .bind(p)
+            .fetch_all(&s.db)
+            .await
+            .map_err(internal)?,
+    ))
+}
+async fn invite(
+    State(s): App,
+    t: Team,
+    Path(p): Path<String>,
+    Json(i): Json<Email>,
+) -> Api<StatusCode> {
+    t.administrator()?;
+    t.project(&s, &p).await?;
+    let email = address(&i.email).ok_or(INVALID)?;
+    let mut tx = s.db.begin().await.map_err(internal)?;
+    let inserted = sqlx::query("INSERT OR IGNORE INTO members(project,email) VALUES(?,?)")
+        .bind(&p)
+        .bind(&email)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    if inserted.rows_affected() > 0 {
+        enqueue(
+            &mut tx,
+            &s.secrets,
+            Mail {
+                to: email,
+                subject: "Your Hintstitch invitation".into(),
+                body: format!(
+                    "Sign in with this email address to join {p}:\n{}",
+                    s.team_origin
+                ),
+            },
+            now(),
+            now() + MONTH,
+        )
+        .await
+        .map_err(internal)?;
+    }
+    tx.commit().await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn revoke(
+    State(s): App,
+    t: Team,
+    Path(p): Path<String>,
+    Json(i): Json<Email>,
+) -> Api<StatusCode> {
+    t.administrator()?;
+    sqlx::query("DELETE FROM members WHERE project=? AND email=?")
+        .bind(p)
+        .bind(address(&i.email).ok_or(INVALID)?)
+        .execute(&s.db)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Serialize, sqlx::FromRow)]
+struct Report {
+    id: String,
+    email: String,
+    comment: String,
+    status: String,
+    path: String,
+    created: i64,
+    image: bool,
+}
+const SELECT_REPORT: &str = "SELECT id,email,comment,status,path,created,EXISTS(SELECT 1 FROM attachments WHERE report=reports.id) AS image FROM reports";
+async fn inbox(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<Report>>> {
+    t.project(&s, &p).await?;
+    Ok(Json(
+        sqlx::query_as(&format!(
+            "{SELECT_REPORT} WHERE project=? ORDER BY created DESC,id"
+        ))
+        .bind(p)
+        .fetch_all(&s.db)
+        .await
+        .map_err(internal)?,
+    ))
+}
+#[derive(Serialize, sqlx::FromRow)]
+struct Message {
+    kind: String,
+    body: String,
+    created: i64,
+}
+async fn conversation(s: &Store, p: &str, r: &str) -> Api<(Report, Vec<Message>)> {
+    let report = sqlx::query_as(&format!("{SELECT_REPORT} WHERE project=? AND id=?"))
+        .bind(p)
+        .bind(r)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(internal)?
+        .ok_or(MISSING)?;
+    let messages =
+        sqlx::query_as("SELECT kind,body,created FROM messages WHERE report=? ORDER BY id")
+            .bind(r)
+            .fetch_all(&s.db)
+            .await
+            .map_err(internal)?;
+    Ok((report, messages))
+}
+async fn detail(State(s): App, t: Team, Path((p, r)): Path<(String, String)>) -> Api<Json<Value>> {
+    t.project(&s, &p).await?;
+    let (report, messages) = conversation(&s, &p, &r).await?;
+    Ok(Json(json!({ "report":report,"messages":messages })))
+}
+#[derive(Deserialize)]
+struct Status {
+    status: String,
+}
+async fn status(
+    State(s): App,
+    t: Team,
+    Path((p, r)): Path<(String, String)>,
+    Json(input): Json<Status>,
+) -> Api<StatusCode> {
+    t.project(&s, &p).await?;
+    if !hintstitch_core::REPORT_STATUSES.contains(&input.status.as_str()) {
+        return Err(INVALID);
+    }
+    let updated = sqlx::query("UPDATE reports SET status=? WHERE project=? AND id=?")
+        .bind(input.status)
+        .bind(p)
+        .bind(r)
+        .execute(&s.db)
+        .await
+        .map_err(internal)?;
+    if updated.rows_affected() == 0 {
+        return Err(MISSING);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn image(s: &Store, p: &str, r: &str) -> Api<Response> {
+    let bytes: Vec<u8> = sqlx::query_scalar(
+        "SELECT png FROM attachments JOIN reports ON report=id WHERE project=? AND id=?",
+    )
+    .bind(p)
+    .bind(r)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(internal)?
+    .ok_or(MISSING)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+async fn team_image(State(s): App, t: Team, Path((p, r)): Path<(String, String)>) -> Api<Response> {
+    t.project(&s, &p).await?;
+    image(&s, &p, &r).await
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    body: String,
+    draft: String,
+}
+async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Reply) -> Api<()> {
+    if !hintstitch_core::valid_reply(&input.body, &input.draft) {
+        return Err(INVALID);
+    }
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
+    let (email,origin):(String,String)=sqlx::query_as("SELECT email,origin FROM reports JOIN projects ON projects.id=project WHERE project=? AND reports.id=?").bind(p).bind(r).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or(MISSING)?;
+    let (kind, author) = team
+        .map(|t| ("Team", t.email.as_str()))
+        .unwrap_or(("Visitor", email.as_str()));
+    let saved: Option<String> = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE report=? AND kind=? AND author=? AND draft=?",
+    )
+    .bind(r)
+    .bind(kind)
+    .bind(author)
+    .bind(&input.draft)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if let Some(saved) = saved {
+        return if saved == input.body {
+            Ok(())
+        } else {
+            Err(Error(StatusCode::CONFLICT, "idempotency_conflict"))
+        };
+    }
+    let time = now();
+    sqlx::query("INSERT INTO messages(report,author,kind,body,created,draft) VALUES(?,?,?,?,?,?)")
+        .bind(r)
+        .bind(author)
+        .bind(kind)
+        .bind(input.body)
+        .bind(time)
+        .bind(input.draft)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    if team.is_some() {
+        let token = secrets::token();
+        sqlx::query("INSERT INTO conversation_links VALUES(?,?,?)")
+            .bind(secrets::hash(&token))
+            .bind(r)
+            .bind(time + MONTH)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        enqueue(&mut tx,&s.secrets,Mail{to:email,subject:"A reply to your feedback".into(),body:format!("Read the reply and continue the conversation:\n{origin}/feedback/reports/{token}")},time,time+MONTH).await.map_err(internal)?;
+    }
+    tx.commit().await.map_err(internal)?;
+    Ok(())
+}
+async fn reply(
+    State(s): App,
+    t: Team,
+    Path((p, r)): Path<(String, String)>,
+    Json(input): Json<Reply>,
+) -> Api<StatusCode> {
+    t.project(&s, &p).await?;
+    add_message(&s, &p, &r, Some(&t), input).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn resolve(
+    s: &Store,
+    token: &str,
+    h: &HeaderMap,
+    uri: &Uri,
+    write: bool,
+) -> Api<(String, String)> {
+    let hash = secrets::hash(token);
+    let (p,r):(String,String)=sqlx::query_as("SELECT project,id FROM reports WHERE (link_digest=? AND link_expires>?) OR id=(SELECT report FROM conversation_links WHERE digest=? AND expires>?)").bind(&hash).bind(now()).bind(&hash).bind(now()).fetch_optional(&s.db).await.map_err(internal)?.ok_or(MISSING)?;
+    project_origin(s, &p, h, uri, write)
+        .await
+        .map_err(|_| MISSING)?;
+    Ok((p, r))
+}
+async fn public_image(
+    State(s): App,
+    Path(token): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    h: HeaderMap,
+) -> Api<Response> {
+    let (p, r) = resolve(&s, &token, &h, &uri, false).await?;
+    image(&s, &p, &r).await
+}
+#[derive(Deserialize)]
+struct VisitorReply {
+    body: String,
+    draft: String,
+    signature: String,
+}
+
+async fn public_reply(
+    State(s): App,
+    Path(token): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    h: HeaderMap,
+    Form(input): Form<VisitorReply>,
+) -> Api<Redirect> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let signature = URL_SAFE_NO_PAD
+        .decode(input.signature)
+        .map_err(|_| FORBIDDEN)?;
+    if !s
+        .secrets
+        .verify(&format!("report-form/{token}"), &input.draft, &signature)
+    {
+        return Err(FORBIDDEN);
+    }
+    // Native forms under no-referrer submit an opaque Origin in Chromium.
+    // The signed per-form nonce also binds these requests to the private report.
+    let opaque = h.get(header::ORIGIN).is_some_and(|v| v == "null");
+    let mut headers = h;
+    if opaque {
+        headers.remove(header::ORIGIN);
+    }
+    let (p, r) = resolve(&s, &token, &headers, &uri, !opaque).await?;
+    add_message(
+        &s,
+        &p,
+        &r,
+        None,
+        Reply {
+            body: input.body,
+            draft: input.draft,
+        },
+    )
+    .await?;
+    Ok(Redirect::to(&format!("/feedback/reports/{token}")))
+}
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+async fn public_report(
+    State(s): App,
+    Path(token): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    h: HeaderMap,
+) -> Api<Response> {
+    let (p,r)=match resolve(&s,&token,&h,&uri,false).await{
+        Err(Error(StatusCode::NOT_FOUND,_))=>return Ok((StatusCode::NOT_FOUND,Html("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Report unavailable · Hintstitch</title><main><h1>Report unavailable</h1><p>This private link has expired or is invalid. Check the latest email about your feedback.</p></main></html>")).into_response()),
+        result=>result?,
+    };
+    let (report, thread) = conversation(&s, &p, &r).await?;
+    let mut messages = String::new();
+    for m in thread {
+        messages.push_str(&format!(
+            "<article><strong>{}</strong><p>{}</p></article>",
+            escape(&m.kind),
+            escape(&m.body)
+        ));
+    }
+    let picture = if report.image {
+        format!("<img alt='Submitted screenshot' src='/feedback/reports/{token}/image'>")
+    } else {
+        String::new()
+    };
+    let date = time::OffsetDateTime::from_unix_timestamp(report.created)
+        .map_err(internal)?
+        .date();
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let draft = secrets::token();
+    let signature =
+        URL_SAFE_NO_PAD.encode(s.secrets.verifier(&format!("report-form/{token}"), &draft));
+    let html = format!(
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Your feedback · Hintstitch</title><style>body{{font:16px/1.5 system-ui;color:#202137;background:#f6f7fb;margin:0}}main{{max-width:700px;margin:auto;padding:36px 20px}}article,form{{background:white;border:1px solid #dddde8;border-radius:12px;padding:20px;margin:16px 0}}p{{white-space:pre-wrap;overflow-wrap:anywhere}}img,textarea{{max-width:100%}}textarea{{display:block;width:95%;min-height:80px;padding:8px}}button{{background:#4937cf;color:white;border:0;border-radius:6px;padding:10px 18px;margin-top:12px}}</style><main><b>Hintstitch</b><h1>Your feedback</h1><small>{date} · {}</small><article><p>{}</p>{picture}</article>{messages}<form method=post><label>Your reply<textarea name=body required maxlength=16384></textarea></label><input type=hidden name=signature value='{signature}'><input type=hidden name=draft value='{draft}'><button>Send reply</button></form></main></html>",
+        escape(&report.status),
+        escape(&report.comment)
+    );
+    Ok(([(header::CONTENT_SECURITY_POLICY,"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")],Html(html)).into_response())
+}

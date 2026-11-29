@@ -1,0 +1,177 @@
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  Inbox,
+  ArrowLeft,
+  ArrowUpRight,
+  Send,
+  MessageSquare,
+  Image as ImageIcon,
+  CornerDownRight,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { api, useResource, date, type Report, type Thread } from "./data";
+import { ErrorLine, Form } from "./forms";
+function Conversation({ path, back }: { path: string; back: () => void }) {
+  const thread = useResource<Thread>(path, true, true),
+    cache = useQueryClient(),
+    [body, setBody] = useState(""),
+    [draft, setDraft] = useState(() => crypto.randomUUID());
+  const refresh = () => cache.invalidateQueries();
+  const change = useMutation({
+    mutationFn: (status: string) => api(path, "PATCH", { status }),
+    onSuccess: refresh,
+  });
+  if (thread.error) return <ErrorLine error={thread.error} />;
+  if (!thread.data) return <p className="empty">Loading conversation…</p>;
+  const { report: r, messages } = thread.data;
+  return (
+    <article className="conversation">
+      <Button className="back" variant="ghost" onClick={back}>
+        <ArrowLeft />
+        Inbox
+      </Button>
+      <header>
+        <div>
+          <h2>{r.comment.split("\n")[0]}</h2>
+          <small>
+            {r.path || "Feedback"} · {date(r.created)}
+          </small>
+        </div>
+        <select
+          aria-label="Report status"
+          value={r.status}
+          disabled={change.isPending}
+          onChange={(e) => change.mutate(e.target.value)}
+        >
+          {["Open", "In progress", "Resolved"].map((s) => (
+            <option key={s}>{s}</option>
+          ))}
+        </select>
+      </header>
+      <ErrorLine error={change.error} />
+      {r.image && (
+        <figure>
+          <figcaption>
+            <ImageIcon size={15} /> Viewport capture
+            <a
+              href={"/team/api/" + path + "/image"}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Open screenshot"
+            >
+              <ArrowUpRight size={16} />
+            </a>
+          </figcaption>
+          <img
+            src={"/team/api/" + path + "/image"}
+            alt="Submitted viewport screenshot"
+          />
+        </figure>
+      )}
+      <div className="timeline">
+        {[
+          { kind: "Visitor", body: r.comment, created: r.created },
+          ...messages,
+        ].map((m, i) => (
+          <section key={i}>
+            <span className={"avatar " + (m.kind === "Team" ? "team" : "")}>
+              {m.kind[0]}
+            </span>
+            <div>
+              <b>{m.kind}</b>
+              <small>{date(m.created)}</small>
+              <p>{m.body}</p>
+            </div>
+          </section>
+        ))}
+      </div>
+      <Form
+        submit={async () => {
+          await api(path + "/messages", "POST", { body, draft });
+          setBody("");
+          setDraft(crypto.randomUUID());
+          await refresh();
+        }}
+      >
+        {(busy) => (
+          <div className="composer">
+            <label>
+              <span>
+                <CornerDownRight size={15} /> Reply
+              </span>
+              <Textarea
+                required
+                maxLength={16384}
+                placeholder="Write a reply…"
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+              />
+            </label>
+            <Button disabled={busy || !body.trim()}>
+              <Send />
+              Send reply
+            </Button>
+          </div>
+        )}
+      </Form>
+    </article>
+  );
+}
+export function Reports({ project }: { project: string }) {
+  const path = "projects/" + project + "/reports",
+    list = useResource<Report[]>(path, true, true);
+  const [selected, setSelected] = useState(""),
+    [mobileDetail, setMobileDetail] = useState(false);
+  const items = list.data ?? [],
+    id = items.find((r) => r.id === selected)?.id ?? items[0]?.id;
+  return (
+    <div className={"inbox-layout " + (mobileDetail ? "show-detail" : "")}>
+      <section className="report-list">
+        <h3>
+          Inbox <Badge variant="secondary">{items.length}</Badge>
+        </h3>
+        <ErrorLine error={list.error} />
+        {list.isPending ? (
+          <p>Loading reports…</p>
+        ) : (
+          !items.length && <p>No reports yet.</p>
+        )}
+        {items.map((r) => (
+          <button
+            className={"report-row " + (r.id === id ? "selected" : "")}
+            key={r.id}
+            onClick={() => {
+              setSelected(r.id);
+              setMobileDetail(true);
+            }}
+          >
+            <b>{r.comment}</b>
+            <small>{date(r.created)}</small>
+            <span>
+              <MessageSquare size={13} />
+              {r.path || "Feedback"} · {r.status}
+            </span>
+          </button>
+        ))}
+      </section>
+      <section className="detail">
+        {id ? (
+          <Conversation
+            key={id}
+            path={path + "/" + id}
+            back={() => setMobileDetail(false)}
+          />
+        ) : (
+          <div className="empty">
+            <Inbox />
+            <h2>Your project inbox</h2>
+            <p>Submitted feedback will appear here.</p>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

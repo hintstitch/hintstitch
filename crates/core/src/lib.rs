@@ -72,6 +72,17 @@ pub trait FeedbackStore {
     ) -> impl Future<Output = Result<SubmitResult, Self::Error>> + Send;
 }
 
+/// The inbox allows reopening a report from any state.
+pub const REPORT_STATUSES: [&str; 3] = ["Open", "In progress", "Resolved"];
+
+pub fn valid_reply(body: &str, draft: &str) -> bool {
+    !body.trim().is_empty()
+        && body.len() <= 16 * 1024
+        && !draft.is_empty()
+        && draft.len() <= 256
+        && draft.bytes().all(|b| b.is_ascii_graphic())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

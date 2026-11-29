@@ -1,0 +1,28 @@
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    environment:
+      HINTSTITCH_TEAM_ORIGIN: https://${TEAM_DOMAIN:?Set TEAM_DOMAIN}
+      HINTSTITCH_SMTP_PASSWORD: ${HINTSTITCH_SMTP_PASSWORD:-}
+    volumes:
+      - reports:/data
+      - ./hintstitch.toml:/etc/hintstitch.toml:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+      target: selfhost
+      additional_contexts:
+        sdk: ../hintstitch-sdk
+    restart: unless-stopped
+    environment:
+      TEAM_DOMAIN: ${TEAM_DOMAIN}
+    depends_on: [server]
+    ports: ["80:80","443:443"]
+    volumes: [tls:/data]
+volumes:
+  reports:
+  tls:

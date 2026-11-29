@@ -1,0 +1,21 @@
+https://team.localhost {
+    tls internal
+    handle /team/api/* {
+        reverse_proxy server:8080
+    }
+    handle {
+        root * /srv/team
+        try_files {path} /index.html
+        file_server
+    }
+}
+https://app.localhost {
+    tls internal
+    handle /feedback/* {
+        reverse_proxy server:8080
+    }
+    handle {
+        root * /srv/demo
+        file_server
+    }
+}
