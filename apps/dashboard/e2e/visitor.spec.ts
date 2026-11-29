@@ -636,10 +636,13 @@ test("streaming follows the latest text and preserves a visitor's reading positi
   await log.hover();
   await page.mouse.wheel(0, -180);
   await expect.poll(gap).toBeGreaterThan(100);
+  const jump = page.getByRole("button", { name: "Jump to latest reply" });
+  await expect(jump).toBeVisible();
   const paused = await position();
   await chunk("Reading above\n");
   expect(await position()).toBe(paused);
-  await page.mouse.wheel(0, 2000);
+  await jump.click();
+  await expect(jump).toBeHidden();
   await expect.poll(gap).toBeLessThanOrEqual(1);
   await chunk("Following again\n");
   expect(await gap()).toBeLessThanOrEqual(1);
@@ -649,4 +652,8 @@ test("streaming follows the latest text and preserves a visitor's reading positi
   await page.evaluate(() => window.dispatchEvent(new Event("test-chat-done")));
   await expect(page.getByLabel("Your reply")).toBeVisible();
   expect(await position()).toBe(beforeCompletion);
+  await expect(jump).toBeVisible();
+  await jump.press("Enter");
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await expect(jump).toBeHidden();
 });
