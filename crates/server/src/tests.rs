@@ -597,6 +597,27 @@ async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
     assert_eq!(second.0, 204);
     let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages WHERE kind != 'Handoff'),(SELECT count(*) FROM conversation_links),(SELECT count(*) FROM outbox)").fetch_one(&store.db).await.unwrap();
     assert_eq!(counts, (1, 1, 2));
+    for draft in 1..crate::workspace::MAX_REPLIES_PER_KIND {
+        sqlx::query("INSERT INTO messages(report,author,kind,body,created,draft) VALUES(?,'staff@app.test','Team','Follow-up',0,?)")
+            .bind(&id)
+            .bind(format!("stored-{draft}"))
+            .execute(&store.db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(send().await.0, 204);
+    assert_eq!(
+        request(
+            &app,
+            &path,
+            Some(json!({"body":"New reply","draft":"new"})),
+            "hintstitch_team=staff",
+            "team.localhost"
+        )
+        .await
+        .0,
+        409
+    );
 }
 
 #[tokio::test]

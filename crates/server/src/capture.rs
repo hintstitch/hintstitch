@@ -69,7 +69,6 @@ pub async fn parse(
             }
             Some("screenshot") if png.is_none() => {
                 static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-                let permit = DECODERS.try_acquire().map_err(|_| crate::http::LIMITED)?;
                 let bytes = field
                     .bytes()
                     .await
@@ -77,6 +76,7 @@ pub async fn parse(
                 if bytes.len() > 4 * 1024 * 1024 {
                     return Err(INVALID);
                 }
+                let permit = DECODERS.try_acquire().map_err(|_| crate::http::LIMITED)?;
                 png = Some(
                     tokio::task::spawn_blocking(move || {
                         let _permit = permit;

@@ -18,6 +18,7 @@ use std::sync::Arc;
 type Db = Arc<Store>;
 type App = State<Db>;
 type Api<T> = Result<T, Error>;
+pub(crate) const MAX_REPLIES_PER_KIND: i64 = 128;
 const TEAM: &str = "@team";
 
 pub fn routes() -> Router<Db> {
@@ -478,6 +479,16 @@ async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Re
         } else {
             Err(Error(StatusCode::CONFLICT, "idempotency_conflict"))
         };
+    }
+    let replies: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE report=$1 AND kind=$2")
+            .bind(r)
+            .bind(kind)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+    if replies >= MAX_REPLIES_PER_KIND {
+        return Err(Error(StatusCode::CONFLICT, "conversation_limit_reached"));
     }
     let time = now();
     sqlx::query(
