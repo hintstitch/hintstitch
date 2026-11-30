@@ -38,11 +38,19 @@ The production stack serves the Hintstitch Server web interface and API over HTT
 
 ```caddyfile
 handle /feedback/* {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8080 {
+        header_up -Authorization
+        header_up -Proxy-Authorization
+        header_up Cookie "hintstitch_session={http.request.cookie.hintstitch_session}; hintstitch_report={http.request.cookie.hintstitch_report}"
+    }
 }
 ```
 
 Retain the browser's Host and Origin. Limit access to the upstream listener. Omit private report URLs, cookies, request bodies and email addresses from proxy logs. Configure projects and membership in the Hintstitch Server web interface. Removing membership immediately removes project access on subsequent requests. Provision one server process per database and back up SQLite and the master key together using SQLite's online backup mechanism or a stopped service.
+
+## Capacity limits
+
+Email verification is limited to 120 challenges per project per hour and 1,000 per installation per hour, alongside the per-recipient cooldown. Each project accepts 500 reports per rolling day, including up to 50 per visitor. Each project can store up to 10,000 reports and 1 GiB of screenshots. An idempotent retry can still retrieve its receipt after a limit is reached. The server admits two concurrent screenshot decodes per process and the inbox returns 50 reports per page.
 
 ## Verification
 

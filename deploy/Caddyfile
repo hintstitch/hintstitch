@@ -18,7 +18,11 @@ https://team.localhost {
 https://app.localhost {
     tls internal
     handle /feedback/* {
-        reverse_proxy server:8080
+        reverse_proxy server:8080 {
+            header_up -Authorization
+            header_up -Proxy-Authorization
+            header_up Cookie "hintstitch_session={http.request.cookie.hintstitch_session}; hintstitch_report={http.request.cookie.hintstitch_report}"
+        }
     }
     handle {
         root * /srv/demo

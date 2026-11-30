@@ -283,6 +283,7 @@ async fn submit(
         SubmitResult::Accepted(id) => {
             Ok((StatusCode::CREATED, Json(json!({"feedbackId":id}))).into_response())
         }
+        SubmitResult::Limited => Err(LIMITED),
         SubmitResult::Conflict => Err(Error(StatusCode::CONFLICT, "idempotency_conflict")),
     }
 }

@@ -43,6 +43,9 @@ For a Cloud Run upstream, use its own Host for TLS and routing. Configure `HINTS
 ```caddyfile
 handle /feedback/* {
     reverse_proxy https://{$HINTSTITCH_UPSTREAM_HOST} {
+        header_up -Authorization
+        header_up -Proxy-Authorization
+        header_up Cookie "hintstitch_session={http.request.cookie.hintstitch_session}; hintstitch_report={http.request.cookie.hintstitch_report}"
         header_up Host {$HINTSTITCH_UPSTREAM_HOST}
         header_up X-Hintstitch-Host {http.request.host}
         header_up X-Hintstitch-Key {$HINTSTITCH_PROXY_KEY}
@@ -50,7 +53,7 @@ handle /feedback/* {
 }
 ```
 
-Set `HINTSTITCH_UPSTREAM_HOST` to the Cloud Run hostname without a scheme. Pass the browser's Origin, cookies, response Set-Cookie headers, multipart body and streaming responses through. Overwrite both Hintstitch headers at the proxy. For Compose with the original Host preserved, use the [local proxy example](deployment.md).
+Set `HINTSTITCH_UPSTREAM_HOST` to the Cloud Run hostname without a scheme. Forward the browser’s Origin and only the two Hintstitch cookies shown above. Preserve response Set-Cookie headers, multipart bodies and streaming responses. Overwrite both Hintstitch headers at the proxy. For Compose with the original Host preserved, use the [local proxy example](deployment.md).
 
 ## Try it
 

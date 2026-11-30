@@ -74,6 +74,20 @@ impl Store {
     ) -> Result<Option<String>> {
         let mut tx = self.begin_write().await?;
         let time = now();
+        // Keep the full rate-limit window, including consumed challenges.
+        sqlx::query("DELETE FROM challenges WHERE issued <= $1")
+            .bind(time - 3600)
+            .execute(&mut *tx)
+            .await?;
+        let (project_count, total): (i64, i64) = sqlx::query_as(
+            "SELECT count(CASE WHEN project=$1 THEN 1 END), count(*) FROM challenges",
+        )
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await?;
+        if project_count >= 120 || total >= 1000 {
+            return Ok(None);
+        }
         let (count, last): (i64, Option<i64>) = sqlx::query_as(
             "SELECT count(*), max(issued) FROM challenges WHERE project=$1 AND email=$2 AND issued>$3",
         )
@@ -223,6 +237,32 @@ impl Store {
             return Ok(submission.replay(&comment, id));
         }
         let time = now();
+        // Check after replay so a client can always retrieve an existing receipt.
+        let (daily_visitor, daily_project, total): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(CASE WHEN created >= $2 AND email=$3 THEN 1 END),
+                    count(CASE WHEN created >= $2 THEN 1 END), count(*)
+             FROM reports WHERE project=$1",
+        )
+        .bind(&visitor.project)
+        .bind(time - 86400)
+        .bind(&visitor.email)
+        .fetch_one(&mut *tx)
+        .await?;
+        if daily_visitor >= 50 || daily_project >= 500 || total >= 10_000 {
+            return Ok(SubmitResult::Limited);
+        }
+        if let Some(bytes) = png {
+            let stored: i64 = sqlx::query_scalar(
+                "SELECT coalesce(sum(length(png)),0) FROM attachments
+                 JOIN reports ON reports.id=attachments.report WHERE reports.project=$1",
+            )
+            .bind(&visitor.project)
+            .fetch_one(&mut *tx)
+            .await?;
+            if stored + bytes.len() as i64 > 1024 * 1024 * 1024 {
+                return Ok(SubmitResult::Limited);
+            }
+        }
         let id = secrets::token();
         let token = secrets::token();
         let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=$1")
@@ -254,10 +294,7 @@ impl Store {
         enqueue(
             &mut tx,
             &self.secrets,
-            Mail::receipt(
-                &visitor.email,
-                &format!("{origin}/feedback/reports/{token}"),
-            ),
+            Mail::receipt(&visitor.email, &format!("{origin}/feedback/open#{token}")),
             time,
             time + MONTH,
         )

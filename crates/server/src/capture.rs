@@ -66,6 +66,8 @@ pub async fn parse(
                 context = Some(value);
             }
             Some("screenshot") if png.is_none() => {
+                static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+                let permit = DECODERS.try_acquire().map_err(|_| crate::http::LIMITED)?;
                 let bytes = field
                     .bytes()
                     .await
@@ -74,9 +76,12 @@ pub async fn parse(
                     return Err(INVALID);
                 }
                 png = Some(
-                    tokio::task::spawn_blocking(move || validate(&bytes))
-                        .await
-                        .map_err(crate::http::internal)??,
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        validate(&bytes)
+                    })
+                    .await
+                    .map_err(crate::http::internal)??,
                 );
             }
             _ => return Err(INVALID),

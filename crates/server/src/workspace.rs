@@ -39,6 +39,7 @@ pub fn routes() -> Router<Db> {
         )
         .route("/team/api/projects/{p}/reports/{r}/image", get(team_image))
         .route("/team/api/projects/{p}/reports/{r}/messages", post(reply))
+        .route("/feedback/open", get(open_link).post(exchange_link))
         .route(
             "/feedback/reports/{token}",
             get(public_report).post(public_reply),
@@ -107,7 +108,7 @@ async fn login(
         s.challenge(TEAM, &s.team_origin, &email)
             .await
             .map_err(internal)?
-            .ok_or(LIMITED)?
+            .unwrap_or_else(secrets::token)
     } else {
         secrets::token()
     };
@@ -326,13 +327,24 @@ struct Report {
     finalized: bool,
 }
 const SELECT_REPORT: &str = "SELECT id,email,comment,status,path,created,EXISTS(SELECT 1 FROM attachments WHERE report=reports.id) AS image,EXISTS(SELECT 1 FROM messages WHERE report=reports.id AND kind='Handoff') AS finalized FROM reports";
-async fn inbox(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<Report>>> {
+#[derive(Deserialize, Default)]
+struct InboxPage {
+    #[serde(default)]
+    page: u32,
+}
+async fn inbox(
+    State(s): App,
+    t: Team,
+    Path(p): Path<String>,
+    axum::extract::Query(page): axum::extract::Query<InboxPage>,
+) -> Api<Json<Vec<Report>>> {
     t.project(&s, &p).await?;
     Ok(Json(
         sqlx::query_as(&format!(
-            "{SELECT_REPORT} WHERE project=$1 ORDER BY created DESC,id"
+            "{SELECT_REPORT} WHERE project=$1 ORDER BY created DESC,id LIMIT 50 OFFSET $2"
         ))
         .bind(p)
+        .bind(i64::from(page.page) * 50)
         .fetch_all(&s.db)
         .await
         .map_err(internal)?,
@@ -482,7 +494,21 @@ async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Re
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
-        enqueue(&mut tx,&s.secrets,Mail{to:email,subject:"A reply to your feedback".into(),body:format!("Read the reply and continue the conversation:\n{origin}/feedback/reports/{token}")},time,time+MONTH).await.map_err(internal)?;
+        enqueue(
+            &mut tx,
+            &s.secrets,
+            Mail {
+                to: email,
+                subject: "A reply to your feedback".into(),
+                body: format!(
+                    "Read the reply and continue the conversation:\n{origin}/feedback/open#{token}"
+                ),
+            },
+            time,
+            time + MONTH,
+        )
+        .await
+        .map_err(internal)?;
     }
     tx.commit().await.map_err(internal)?;
     Ok(())
@@ -497,7 +523,79 @@ async fn reply(
     add_message(&s, &p, &r, Some(&t), input).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+// Browser fragments stay out of HTTP request targets. Exchange the emailed
+// bearer for a report-path cookie before opening the HTML conversation.
+async fn open_link() -> Response {
+    let nonce = secrets::token();
+    let html = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Open your feedback</title><p id="status">Opening your report…</p><noscript>Enable JavaScript to open this private link.</noscript><script nonce="{nonce}">
+const token = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+async function openReport() {{
+    const response = await fetch("/feedback/open", {{
+        method: "POST", headers: {{"Content-Type": "application/json"}},
+        referrerPolicy: "same-origin", body: JSON.stringify({{token}})
+    }});
+    if (!response.ok) throw new Error();
+    const {{path}} = await response.json();
+    location.replace(path);
+}}
+openReport().catch(() => {{ document.getElementById("status").textContent = "Report unavailable. Check the latest email about your feedback."; }});
+</script></html>"#
+    );
+    ([(header::CONTENT_SECURITY_POLICY, format!("default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'"))], Html(html)).into_response()
+}
+
+#[derive(Deserialize)]
+struct PrivateLink {
+    token: String,
+}
+
+async fn exchange_link(
+    State(s): App,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    Json(link): Json<PrivateLink>,
+) -> Api<Response> {
+    let (_, report) = resolve_bearer(&s, &link.token, &headers, &uri, true).await?;
+    let path = format!("/feedback/reports/{report}");
+    let cookie = format!(
+        "hintstitch_report={}; Path={path}; Secure; HttpOnly; SameSite=Strict",
+        link.token
+    );
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({ "path": path })),
+    )
+        .into_response())
+}
+
 async fn resolve(
+    s: &Store,
+    handle: &str,
+    h: &HeaderMap,
+    uri: &Uri,
+    write: bool,
+) -> Api<(String, String)> {
+    let cookie = h
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|v| v.trim().strip_prefix("hintstitch_report="))
+        .filter(|token| !token.is_empty());
+    if let Some(token) = cookie {
+        match resolve_bearer(s, token, h, uri, write).await {
+            Ok((p, r)) if r == handle => return Ok((p, r)),
+            Err(e) if e.0 != StatusCode::NOT_FOUND => return Err(e),
+            _ => (),
+        }
+    }
+    // Before fragment links, email used the bearer itself as the path segment.
+    resolve_bearer(s, handle, h, uri, write).await
+}
+
+async fn resolve_bearer(
     s: &Store,
     token: &str,
     h: &HeaderMap,

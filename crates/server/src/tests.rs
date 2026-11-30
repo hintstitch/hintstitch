@@ -205,17 +205,41 @@ async fn visitor_flow_survives_retries_and_restart() {
         .unwrap()
         .strip_prefix("https://app.test")
         .unwrap();
-    let (status, headers, html) = request(&app, path, None, "", host).await;
+    let (landing, token) = path.split_once('#').unwrap();
+    assert_eq!(landing, "/feedback/open");
+    let exchange = json!({"token": token});
+    assert_eq!(
+        request(&app, landing, Some(exchange.clone()), "", "other.test")
+            .await
+            .0,
+        404
+    );
+    let (status, headers, body) = request(&app, landing, Some(exchange), "", host).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let path = body["path"].as_str().unwrap();
+    assert!(!path.contains(token));
+    let set_cookie = headers["set-cookie"].to_str().unwrap();
+    assert!(set_cookie.contains(&format!("Path={path}; Secure; HttpOnly; SameSite=Strict")));
+    let report_cookie = set_cookie.split(';').next().unwrap();
+    assert_eq!(request(&app, path, None, "", host).await.0, 404);
+    let (status, headers, html) = request(&app, path, None, report_cookie, host).await;
     assert_eq!(status, 200);
     assert_eq!(headers["referrer-policy"], "no-referrer");
     assert_eq!(headers["cache-control"], "no-store");
     assert!(html.contains("&lt;script&gt;"));
-    assert_eq!(request(&app, path, None, "", "other.test").await.0, 404);
+    assert!(!html.contains(token));
+    assert_eq!(
+        request(&app, path, None, report_cookie, "other.test")
+            .await
+            .0,
+        404
+    );
     sqlx::query("UPDATE reports SET link_expires=0")
         .execute(&store.db)
         .await
         .unwrap();
-    assert_eq!(request(&app, path, None, "", host).await.0, 404);
+    assert_eq!(request(&app, path, None, report_cookie, host).await.0, 404);
     sqlx::query("UPDATE sessions SET expires=0")
         .execute(&store.db)
         .await
@@ -759,4 +783,87 @@ async fn managed_upstream_checks_proxy_credential_and_browser_origin() {
             .unwrap();
         assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
     }
+}
+
+#[tokio::test]
+async fn team_cooldown_keeps_unknown_and_known_accounts_indistinguishable() {
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    crate::workspace::bootstrap(&store, "member@example.org")
+        .await
+        .unwrap();
+    let app = router(store.clone());
+    for email in [
+        "member@example.org",
+        "member@example.org",
+        "stranger@example.org",
+        "stranger@example.org",
+    ] {
+        let (status, _, body) = request(
+            &app,
+            "/team/api/challenges",
+            Some(json!({"email":email})),
+            "",
+            "team.localhost",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(serde_json::from_str::<Value>(&body).unwrap()["challengeId"].is_string());
+    }
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox")
+        .fetch_one(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(queued, 1);
+}
+
+#[tokio::test]
+async fn aggregate_challenge_and_submission_budgets_preserve_replays() {
+    use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("db")).await;
+    for n in 0..120 {
+        assert!(
+            store
+                .challenge("a", "https://app.test", &format!("user{n}@example.org"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert!(
+        store
+            .challenge("a", "https://app.test", "another@example.org")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .challenge("b", "https://other.test", "another@example.org")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let visitor = Visitor {
+        project: "a".into(),
+        email: "reporter@example.org".into(),
+    };
+    for n in 0..50 {
+        let key = format!("submission-{n}");
+        let result = store
+            .submit(Submission::new(&visitor, &key, "Note").unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(result, SubmitResult::Accepted(_)));
+    }
+    let submit = |key| Submission::new(&visitor, key, "Note").unwrap();
+    assert_eq!(
+        store.submit(submit("new-draft")).await.unwrap(),
+        SubmitResult::Limited
+    );
+    assert!(matches!(
+        store.submit(submit("submission-0")).await.unwrap(),
+        SubmitResult::Accepted(_)
+    ));
 }

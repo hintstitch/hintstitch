@@ -137,8 +137,9 @@ function Conversation({ path, back }: { path: string; back: () => void }) {
   );
 }
 export function Reports({ project }: { project: string }) {
+  const [page, setPage] = useState(0);
   const path = "projects/" + project + "/reports",
-    list = useResource<Report[]>(path, true, true);
+    list = useResource<Report[]>(path + "?page=" + page, true, true);
   const [selected, setSelected] = useState(""),
     [mobileDetail, setMobileDetail] = useState(false);
   const items = list.data ?? [],
@@ -173,6 +174,12 @@ export function Reports({ project }: { project: string }) {
             </span>
           </button>
         ))}
+        {(page > 0 || items.length === 50) && (
+          <nav aria-label="Inbox pages">
+            <Button disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
+            <Button disabled={items.length < 50} onClick={() => setPage(page + 1)}>Next</Button>
+          </nav>
+        )}
       </section>
       <section className="detail">
         {id ? (

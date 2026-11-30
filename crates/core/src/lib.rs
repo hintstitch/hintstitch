@@ -69,6 +69,7 @@ impl<'a> Submission<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SubmitResult {
     Accepted(String),
+    Limited,
     Conflict,
 }
 
