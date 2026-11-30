@@ -17,10 +17,9 @@ pub fn now() -> i64 {
 
 pub struct Store {
     pub db: Pool,
-    pub ai_endpoint: Option<String>,
+    pub ai_endpoint: Option<crate::provider::Provider>,
     pub ai_client: reqwest::Client,
     pub team_origin: String,
-    pub proxy_key: Option<Vec<u8>>,
     pub secrets: Secrets,
 }
 
@@ -36,9 +35,15 @@ impl Store {
         projects: BTreeMap<String, String>,
         secrets: Secrets,
     ) -> Result<Arc<Self>> {
+        let team_origin = std::env::var("HINTSTITCH_TEAM_ORIGIN")
+            .unwrap_or_else(|_| "http://localhost:8080".into());
+        anyhow::ensure!(
+            crate::config::valid_origin(&team_origin),
+            "invalid public server origin"
+        );
         let db = database::connect(path).await?;
         for (id, origin) in projects {
-            sqlx::query("INSERT INTO projects VALUES($1,$2) ON CONFLICT DO NOTHING")
+            sqlx::query("INSERT INTO projects(id,origin) VALUES($1,$2) ON CONFLICT DO NOTHING")
                 .bind(id)
                 .bind(origin)
                 .execute(&db)
@@ -46,18 +51,17 @@ impl Store {
         }
         Ok(Arc::new(Self {
             db,
-            ai_endpoint: std::env::var("HINTSTITCH_OLLAMA_URL")
+            ai_endpoint: std::env::var("HINTSTITCH_AI_URL")
                 .ok()
-                .filter(|v| !v.is_empty()),
+                .filter(|v| !v.is_empty())
+                .map(|url| {
+                    crate::provider::Provider::parse(&url, std::env::var("HINTSTITCH_AI_KEY").ok())
+                })
+                .transpose()?,
             ai_client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            team_origin: std::env::var("HINTSTITCH_TEAM_ORIGIN")
-                .unwrap_or_else(|_| "https://team.localhost".into()),
-            proxy_key: std::env::var("HINTSTITCH_PROXY_KEY")
-                .ok()
-                .filter(|key| !key.is_empty())
-                .map(|key| secrets.verifier("customer-proxy", &key)),
+            team_origin,
             secrets,
         }))
     }
@@ -173,7 +177,7 @@ impl Store {
         .bind(project)
         .bind(origin)
         .bind(email)
-        .bind(time + MONTH)
+        .bind(time + if project == "@team" { MONTH } else { 8 * 3600 })
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -265,10 +269,6 @@ impl Store {
         }
         let id = secrets::token();
         let token = secrets::token();
-        let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=$1")
-            .bind(&visitor.project)
-            .fetch_one(&mut *tx)
-            .await?;
         let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context)
                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
         sqlx::query(insert)
@@ -291,10 +291,16 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
+        if self.ai_endpoint.is_none() {
+            crate::assistant::record_handoff(&mut tx, &id).await?;
+        }
         enqueue(
             &mut tx,
             &self.secrets,
-            Mail::receipt(&visitor.email, &format!("{origin}/feedback/open#{token}")),
+            Mail::receipt(
+                &visitor.email,
+                &format!("{}/feedback/open#{token}", self.team_origin),
+            ),
             time,
             time + MONTH,
         )

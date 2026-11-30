@@ -223,7 +223,7 @@ fn definitions() -> Vec<Value> {
     let page = json!({"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false});
     [
         ("list_reports","List finalized feedback in accessible projects, newest first.",page),
-        ("get_report","Read a finalized report, its annotations and conversation.",lookup.clone()),
+        ("get_report","Read a finalized report, its annotations, app context and conversation.",lookup.clone()),
         ("get_screenshot","Read the annotated PNG attached to a finalized report.",lookup)
     ].into_iter().map(|(name,description,schema)|json!({
         "name":name, "description":description, "inputSchema":schema,

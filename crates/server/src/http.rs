@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, OriginalUri, Path, State, rejection::JsonRejection},
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::post,
@@ -12,7 +12,7 @@ use lettre::Address;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::store::{MONTH, Store, Verification};
+use crate::store::{Store, Verification};
 
 type App = State<Arc<Store>>;
 type Body<T> = Result<Json<T>, JsonRejection>;
@@ -39,6 +39,10 @@ pub fn router(store: Arc<Store>) -> Router {
             "/feedback/v1/projects/{project}/feedback/{report}/handoff",
             post(crate::assistant::handoff),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            store.clone(),
+            visitor_cors,
+        ))
         .merge(crate::workspace::routes())
         .merge(crate::plugin_auth::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
@@ -71,60 +75,88 @@ fn unpack<T>(body: Body<T>) -> Result<T, Error> {
         .map_err(|e| Error(e.status(), "invalid_request"))
 }
 
-pub(crate) fn check_origin(
-    origin: &str,
-    headers: &HeaderMap,
-    uri: &Uri,
-    write: bool,
-) -> Result<(), Error> {
+fn check_host(origin: &str, headers: &HeaderMap, uri: &Uri) -> Result<(), Error> {
     let host = uri
         .authority()
         .map(|a| a.as_str())
         .or_else(|| headers.get(header::HOST)?.to_str().ok());
     if !host.is_some_and(|h| {
         origin
-            .strip_prefix("https://")
+            .split_once("://")
+            .map(|(_, authority)| authority)
             .is_some_and(|expected| expected.eq_ignore_ascii_case(h))
     }) {
         return Err(FORBIDDEN);
     }
+    Ok(())
+}
+
+pub(crate) fn check_origin(
+    origin: &str,
+    headers: &HeaderMap,
+    uri: &Uri,
+    write: bool,
+) -> Result<(), Error> {
+    check_host(origin, headers, uri)?;
     match headers.get(header::ORIGIN) {
         Some(h) if h.as_bytes() == origin.as_bytes() => Ok(()),
         None if !write => Ok(()),
         _ => Err(FORBIDDEN),
     }
 }
-pub(crate) async fn project_origin(
-    store: &Store,
-    project: &str,
-    headers: &HeaderMap,
-    uri: &Uri,
-    write: bool,
-) -> Result<String, Error> {
+#[derive(Clone)]
+pub(crate) struct AppOrigin(pub String);
+
+async fn visitor_cors(
+    State(store): App,
+    Path(params): Path<std::collections::HashMap<String, String>>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, Error> {
     let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=$1")
-        .bind(project)
+        .bind(&params["project"])
         .fetch_optional(&store.db)
         .await
         .map_err(internal)?
         .ok_or(MISSING)?;
-    // Managed HTTPS upstreams require their own Host. Only an authenticated
-    // customer proxy can assert the public application host.
-    if let Some(host) = headers.get("x-hintstitch-host") {
-        let key = headers
-            .get("x-hintstitch-key")
-            .and_then(|v| v.to_str().ok())
-            .ok_or(FORBIDDEN)?;
-        let digest = store.proxy_key.as_deref().ok_or(FORBIDDEN)?;
-        if !store.secrets.verify("customer-proxy", key, digest) {
-            return Err(FORBIDDEN);
-        }
-        let mut forwarded = headers.clone();
-        forwarded.insert(header::HOST, host.clone());
-        check_origin(&origin, &forwarded, &Uri::from_static("/"), write)?;
-    } else {
-        check_origin(&origin, headers, uri, write)?;
+    check_host(&store.team_origin, req.headers(), req.uri())?;
+    match req.headers().get(header::ORIGIN) {
+        Some(value) if value.as_bytes() == origin.as_bytes() => (),
+        None if req.method() == axum::http::Method::GET && origin == store.team_origin => (),
+        _ => return Err(FORBIDDEN),
     }
-    Ok(origin)
+    let allowed_origin = origin.parse().map_err(internal)?;
+    let mut response = if req.method() == axum::http::Method::OPTIONS {
+        (
+            StatusCode::NO_CONTENT,
+            [
+                (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST"),
+                (
+                    header::ACCESS_CONTROL_ALLOW_HEADERS,
+                    "Authorization, Content-Type, Idempotency-Key, Accept",
+                ),
+            ],
+        )
+            .into_response()
+    } else {
+        req.extensions_mut().insert(AppOrigin(origin));
+        next.run(req).await
+    };
+    response
+        .headers_mut()
+        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        header::HeaderValue::from_static("Hintstitch-AI-Enabled"),
+    );
+    response
+        .headers_mut()
+        .append(header::VARY, header::HeaderValue::from_static("Origin"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 pub(crate) async fn visitor(
     store: &Store,
@@ -133,12 +165,34 @@ pub(crate) async fn visitor(
     headers: &HeaderMap,
 ) -> Result<Visitor, Error> {
     let session = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|h| h.to_str().ok())
-        .flat_map(|s| s.split(';'))
-        .find_map(|pair| pair.trim().strip_prefix("hintstitch_session="))
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
         .ok_or(UNAUTHORIZED)?;
+    if session.contains('.') {
+        let key: Option<String> = sqlx::query_scalar(
+            "SELECT identity_public_key FROM projects WHERE id=$1 AND origin=$2",
+        )
+        .bind(project)
+        .bind(origin)
+        .fetch_optional(&store.db)
+        .await
+        .map_err(internal)?
+        .flatten();
+        let audience = format!("{}/feedback/v1/projects/{project}", store.team_origin);
+        let email = crate::identity::verify(
+            session,
+            &key.ok_or(UNAUTHORIZED)?,
+            origin,
+            &audience,
+            crate::store::now(),
+        )
+        .ok_or(UNAUTHORIZED)?;
+        return Ok(Visitor {
+            project: project.to_owned(),
+            email,
+        });
+    }
     store
         .visitor(project, origin, session)
         .await
@@ -153,11 +207,9 @@ struct Challenge {
 async fn challenge(
     State(store): App,
     Path(project): Path<String>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
+    Extension(AppOrigin(origin)): Extension<AppOrigin>,
     body: Body<Challenge>,
 ) -> Result<Response, Error> {
-    let origin = project_origin(&store, &project, &headers, &uri, true).await?;
     let body = unpack(body)?;
     let address: Address = body.email.trim().parse().map_err(|_| INVALID)?;
     let email = format!(
@@ -182,11 +234,9 @@ struct Verify {
 async fn verify(
     State(store): App,
     Path(project): Path<String>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
+    Extension(AppOrigin(origin)): Extension<AppOrigin>,
     body: Body<Verify>,
 ) -> Result<Response, Error> {
-    let origin = project_origin(&store, &project, &headers, &uri, true).await?;
     let body = unpack(body)?;
     match store
         .verify(&project, &origin, &body.challenge_id, &body.code)
@@ -195,32 +245,33 @@ async fn verify(
     {
         Verification::Invalid => Err(UNAUTHORIZED),
         Verification::Limited => Err(LIMITED),
-        Verification::Session(token) => {
-            let cookie = format!(
-                "hintstitch_session={token}; Path=/feedback/v1/projects/{project}/; Max-Age={MONTH}; Secure; HttpOnly; SameSite=Strict"
-            );
-            Ok((
-                StatusCode::NO_CONTENT,
-                [
-                    (header::SET_COOKIE, cookie.as_str()),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-            )
-                .into_response())
-        }
+        Verification::Session(token) => Ok((
+            [capability(&store), (header::CACHE_CONTROL, "no-store")],
+            Json(json!({"accessToken":token})),
+        )
+            .into_response()),
     }
+}
+fn capability(store: &Store) -> (header::HeaderName, &'static str) {
+    (
+        header::HeaderName::from_static("hintstitch-ai-enabled"),
+        if store.ai_endpoint.is_some() {
+            "true"
+        } else {
+            "false"
+        },
+    )
 }
 async fn session(
     State(store): App,
     Path(project): Path<String>,
-    OriginalUri(uri): OriginalUri,
+    Extension(AppOrigin(origin)): Extension<AppOrigin>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let origin = project_origin(&store, &project, &headers, &uri, false).await?;
     visitor(&store, &project, &origin, &headers).await?;
     Ok((
         StatusCode::NO_CONTENT,
-        [(header::CACHE_CONTROL, "no-store")],
+        [(header::CACHE_CONTROL, "no-store"), capability(&store)],
     )
         .into_response())
 }
@@ -231,11 +282,10 @@ pub(crate) struct Feedback {
 async fn submit(
     State(store): App,
     Path(project): Path<String>,
-    OriginalUri(uri): OriginalUri,
+    Extension(AppOrigin(origin)): Extension<AppOrigin>,
     headers: HeaderMap,
     req: axum::extract::Request,
 ) -> Result<Response, Error> {
-    let origin = project_origin(&store, &project, &headers, &uri, true).await?;
     let visitor = visitor(&store, &project, &origin, &headers).await?;
     let key = headers
         .get("idempotency-key")
@@ -281,7 +331,16 @@ async fn submit(
     };
     match result.map_err(internal)? {
         SubmitResult::Accepted(id) => {
-            Ok((StatusCode::CREATED, Json(json!({"feedbackId":id}))).into_response())
+            let finalized = crate::assistant::is_finalized(
+                &mut *store.db.acquire().await.map_err(internal)?,
+                &id,
+            )
+            .await?;
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({"feedbackId":id, "finalized":finalized})),
+            )
+                .into_response())
         }
         SubmitResult::Limited => Err(LIMITED),
         SubmitResult::Conflict => Err(Error(StatusCode::CONFLICT, "idempotency_conflict")),

@@ -40,7 +40,6 @@ For an **existing infrastructure** deployment, provide the runtime account, Clou
 | --- | --- |
 | `database` | SQLx URL such as `postgresql://hintstitch:PASSWORD@localhost/hintstitch?host=/cloudsql/PROJECT:REGION:INSTANCE` with the password URL-encoded |
 | `master` | Base64 of 32 random bytes, with no trailing newline |
-| `proxy` | Random secret shared with your customer application's server-side proxy |
 | `smtp` | Relay password, required when `HINTSTITCH_SMTP_USER` is set |
 
 To rebuild and deploy only the service:
@@ -52,13 +51,13 @@ PUBLIC_ACCESS=1 ./scripts/deploy-cloud-run
 
 The build uses the pinned SDK release and the lockfile for its web interface. The build account needs Artifact Registry Writer on the image repository. The deployment helper attaches the Cloud SQL Unix socket, references Secret Manager and bootstraps the administrator and initial project. It prints the canonical HTTPS address. Open that address and request your email code. Each operation in the Hintstitch Server web interface and plugin checks the team account.
 
-`PUBLIC_ACCESS=1` makes the HTTP endpoint reachable by your browser, customer proxy and MCP clients. Hintstitch handles application authentication. Omit this setting for a private service protected by Cloud Run IAM. If using a custom domain for Hintstitch Server, map that domain to the service and export its canonical HTTPS origin as `HINTSTITCH_TEAM_ORIGIN` before deploying.
+`PUBLIC_ACCESS=1` makes the HTTP endpoint reachable by app browsers and MCP clients. Hintstitch handles application authentication. Omit this setting for a private service protected by Cloud Run IAM. If using a custom domain for Hintstitch Server, map that domain to the service and export its canonical HTTPS origin as `HINTSTITCH_TEAM_ORIGIN` before deploying.
 
-For AI follow-ups, set `HINTSTITCH_OLLAMA_URL` to a vision-capable Ollama service reachable from Cloud Run and `HINTSTITCH_AI_MODEL` to the installed model (default `gemma3:4b`). This deployment does not provision model inference. The widget supports finishing the report when the model is unavailable. To connect assistants to finalized reports, follow the [plugin guide](plugin.md).
+For optional AI follow-ups, export `HINTSTITCH_AI_URL` and, for a keyed endpoint, `HINTSTITCH_AI_KEY` when running the deployment helper. The helper stores the supplied key in Secret Manager and grants the runtime account access. For Vertex AI with the Cloud Run service account, omit the key, enable the Vertex AI API and grant that account the Vertex AI User role in the model's project. The server requests a current access token from Cloud Run's metadata service for each turn. See [endpoint examples](deployment.md#optional-ai-follow-ups). To connect assistants to finalized reports, follow the [plugin guide](plugin.md).
 
 ## 3. Connect and verify
 
-Follow [Add feedback to React](react.md) to install the SDK and configure your app's same-origin proxy. Submit feedback, finalize it and check the team inbox. Deploy a new revision with the same database and secrets, then reopen the report and its screenshot. Cloud Run local files are disposable. The database and master key are required for recovery.
+Follow [Add feedback to React](react.md) to set the SDK server URL and register the app origin. Submit feedback, finalize it and check the team inbox. Deploy a new revision with the same database and secrets, then reopen the report and its screenshot. Cloud Run local files are disposable. The database and master key are required for recovery.
 
 If startup fails, inspect the revision logs. Check the database URL's Unix socket, the runtime account's Cloud SQL Client role, secret access, and permission to run migrations. If the login screen works but the code does not arrive, check the relay, STARTTLS port, credentials and sender policy.
 

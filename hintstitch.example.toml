@@ -2,7 +2,7 @@ listen = "127.0.0.1:8080"
 database = "hintstitch.sqlite3"
 
 [projects]
-demo = "https://app.localhost"
+demo = "http://127.0.0.1:4173"
 
 [smtp]
 host = "127.0.0.1"

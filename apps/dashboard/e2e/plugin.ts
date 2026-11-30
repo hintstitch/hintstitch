@@ -84,6 +84,7 @@ export async function readFinalizedReport(
   expect(report).toBeDefined();
   const args = { report_id: report.report_id };
   const detail = JSON.parse((await call("get_report", args)).text);
+  expect(detail.context.app).toEqual({ waves: 1 });
   expect(detail.conversation.map((m: { text: string }) => m.text)).toContain(
     "Mobile Safari.",
   );

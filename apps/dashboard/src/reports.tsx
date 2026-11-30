@@ -85,6 +85,12 @@ function Conversation({ path, back }: { path: string; back: () => void }) {
           </ol>
         </section>
       )}
+      {context?.app && (
+        <section aria-label="App context" className="app-context">
+          <h3>App context</h3>
+          <pre>{JSON.stringify(context.app, null, 2)}</pre>
+        </section>
+      )}
       <div className="timeline">
         {[
           ...(r.comment

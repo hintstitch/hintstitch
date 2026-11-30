@@ -1,29 +1,22 @@
 # Add feedback to your React app
 
-You need the URL of your Hintstitch Server and the HTTPS origin of the application where visitors leave feedback. Deploy Hintstitch Server with the [Cloud Run quickstart](cloud-run.md) or [Docker Compose](deployment.md).
+You need the URL of your Hintstitch Server and the origin of the application where visitors leave feedback. Deploy Hintstitch Server with the [Cloud Run quickstart](cloud-run.md) or [Docker Compose](deployment.md).
 
 ## Install the Hintstitch SDK
 
-From your React application's directory, install the React adapter. It pulls in the browser widget automatically.
+In your React app:
 
 ```sh
-npm install @hintstitch/react@0.1.0
+npm install @hintstitch/react
 ```
 
-Alternatively, install the two GitHub release archives and commit them alongside your lockfile:
-
-```sh
-mkdir -p vendor/hintstitch
-curl -fL https://github.com/hintstitch/hintstitch-sdk/releases/download/v0.1.0/hintstitch-browser-0.1.0.tgz -o vendor/hintstitch/hintstitch-browser-0.1.0.tgz
-curl -fL https://github.com/hintstitch/hintstitch-sdk/releases/download/v0.1.0/hintstitch-react-0.1.0.tgz -o vendor/hintstitch/hintstitch-react-0.1.0.tgz
-npm install ./vendor/hintstitch/hintstitch-browser-0.1.0.tgz ./vendor/hintstitch/hintstitch-react-0.1.0.tgz
-```
+The adapter installs the browser widget as a dependency. Public npm currently serves the earlier 0.1.0 API. To use this checkout with the example below, see [Test an unpublished SDK build](#test-an-unpublished-sdk-build).
 
 ```tsx
 import { useFeedback } from "@hintstitch/react";
 
 export function FeedbackButton() {
-  const { open } = useFeedback({ projectId: "pilot" });
+  const { open } = useFeedback({ projectId: "pilot", serverUrl: "https://reports.example.net" });
   return (
     <button type="button" data-hintstitch-ignore="" onClick={open}>
       Give feedback
@@ -34,31 +27,48 @@ export function FeedbackButton() {
 
 Render this component in your app shell. In Next.js App Router, add `"use client"` as the first line. The hook handles mounting and cleanup. Mark sensitive page regions with `data-hintstitch-private` to mask them in screenshots.
 
-## Route visitor requests
+## Connect your app
 
-Register `pilot` in the Hintstitch Server web interface with the exact HTTPS origin of your application, including a nonstandard port if present. The Cloud Run deployment helper can create the project on first startup. The browser uses `/feedback/v1` on this origin. Route all of `/feedback/*`, including the private email links, through your app's server. Configure the proxy ahead of any frontend fallback.
+Set `serverUrl` to the public HTTPS origin of your Hintstitch installation. In the Hintstitch dashboard register the project's exact app origin, including its port. The SDK calls the server directly. For local development, the app and server may also use HTTP on `127.0.0.1`, `localhost`, or `[::1]`. Register the exact app origin and set `serverUrl` to the running server’s origin, including its port. If your app restricts outgoing requests with Content Security Policy, include the server origin in `connect-src`.
 
-For a Cloud Run upstream, use its own Host for TLS and routing. Configure `HINTSTITCH_PROXY_KEY` on your proxy with the same secret used on the service. Keep it server-side. This Caddy example sits inside the customer app's site block:
+For signed-in visitors, [connect your app’s existing login](visitor-identity.md) to open the toolbar directly.
 
-```caddyfile
-handle /feedback/* {
-    reverse_proxy https://{$HINTSTITCH_UPSTREAM_HOST} {
-        header_up -Authorization
-        header_up -Proxy-Authorization
-        header_up Cookie "hintstitch_session={http.request.cookie.hintstitch_session}; hintstitch_report={http.request.cookie.hintstitch_report}"
-        header_up Host {$HINTSTITCH_UPSTREAM_HOST}
-        header_up X-Hintstitch-Host {http.request.host}
-        header_up X-Hintstitch-Key {$HINTSTITCH_PROXY_KEY}
-    }
-}
-```
-
-Set `HINTSTITCH_UPSTREAM_HOST` to the Cloud Run hostname without a scheme. Forward the browser’s Origin and only the two Hintstitch cookies shown above. Preserve response Set-Cookie headers, multipart bodies and streaming responses. Overwrite both Hintstitch headers at the proxy. For Compose with the original Host preserved, use the [local proxy example](deployment.md).
+After email verification the SDK stores a project-scoped visitor token in the app tab's session storage. Reloading that tab reuses the session for up to eight hours. Private links in emails open on the Hintstitch host.
 
 ## Try it
 
 1. Open **Give feedback**, verify the email code, mark an element and add a note.
-2. Choose **Send & chat with AI**, review the masked screenshot and send. A configured Ollama vision endpoint enables follow-up questions. Choose **Finish & send to team** to finalize.
+2. Choose **Review feedback**, review the masked screenshot and select **Send to team**. If the server has an AI endpoint configured, choose **Send & chat with AI** to review and send, then **Finish & send to team** after any follow-up questions.
 3. Open the report in the Hintstitch Server inbox and check the details, screenshot and conversation. Reply to the report and check the visitor's email link.
 
-If a request returns 403, compare the configured project origin with the browser's actual origin and the proxy's original-host header. A 404 on `/feedback/v1` usually means the frontend is serving the route or the project ID is unknown.
+If the browser reports a CORS error, check the server URL, project ID and registered app origin.
+
+## Include application state
+
+Pass a synchronous `context` callback to `useFeedback` or `createFeedback`. It runs when the visitor opens the report preview, so it can capture selections that the URL does not contain.
+
+```tsx
+const { open } = useFeedback({
+  projectId: "pilot",
+  serverUrl: "https://reports.example.net",
+  context: () => ({ period: selectedPeriod, role: currentRole, version: appVersion }),
+});
+```
+
+Return a JSON object with the fields you intend to share, or `undefined` to omit it. Visitors can expand **App context** in the preview. The team inbox displays the same snapshot, and the Hintstitch plugin returns it in `get_report` at `context.app`. A submission retry reuses the snapshot. The complete capture metadata, including annotations, must fit within 512 KiB. Treat these values as visitor-supplied descriptions. Keep credentials and sensitive application state out of the callback.
+
+## Test an unpublished SDK build
+
+During initial development, build the browser widget and React adapter from the SDK checkout that matches the server. From the SDK repository root:
+
+```sh
+npm ci
+npm run build
+npm pack -w @hintstitch/browser -w @hintstitch/react
+```
+
+Install both resulting archives in the application (adjust the path to the SDK checkout):
+
+```sh
+npm install ../hintstitch-sdk/hintstitch-browser-0.1.0.tgz ../hintstitch-sdk/hintstitch-react-0.1.0.tgz
+```

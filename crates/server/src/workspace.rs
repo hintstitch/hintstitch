@@ -1,8 +1,5 @@
 use crate::{
-    http::{
-        Error, FORBIDDEN, INVALID, LIMITED, MISSING, UNAUTHORIZED, check_origin, internal,
-        project_origin,
-    },
+    http::{Error, FORBIDDEN, INVALID, LIMITED, MISSING, UNAUTHORIZED, check_origin, internal},
     mail::{Mail, enqueue},
     secrets,
     store::{MONTH, Store, Verification, now},
@@ -217,29 +214,33 @@ async fn logout(State(s): App, t: Team) -> Api<Response> {
 struct Project {
     id: String,
     origin: String,
+    #[serde(rename = "identityPublicKey")]
+    identity_public_key: Option<String>,
 }
 async fn projects(State(s): App, t: Team) -> Api<Json<Vec<Project>>> {
-    Ok(Json(sqlx::query_as("SELECT id,origin FROM projects WHERE $1 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$2 AND accepted=1) ORDER BY id").bind(t.admin).bind(t.email).fetch_all(&s.db).await.map_err(internal)?))
+    Ok(Json(sqlx::query_as("SELECT id,origin,identity_public_key FROM projects WHERE $1 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$2 AND accepted=1) ORDER BY id").bind(t.admin).bind(t.email).fetch_all(&s.db).await.map_err(internal)?))
 }
 async fn save_project(State(s): App, t: Team, Json(p): Json<Project>) -> Api<StatusCode> {
     t.administrator()?;
-    let url = url::Url::parse(&p.origin).map_err(|_| INVALID)?;
     if p.id.is_empty()
         || p.id.len() > 80
         || !p
             .id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        || url.scheme() != "https"
-        || url.origin().ascii_serialization() != p.origin
+        || p.identity_public_key
+            .as_deref()
+            .is_some_and(|k| crate::identity::public_key(k).is_none())
+        || !crate::config::valid_origin(&p.origin)
     {
         return Err(INVALID);
     }
     sqlx::query(
-        "INSERT INTO projects VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin",
+        "INSERT INTO projects(id,origin,identity_public_key) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin, identity_public_key=excluded.identity_public_key",
     )
     .bind(p.id)
     .bind(p.origin)
+    .bind(p.identity_public_key)
     .execute(&s.db)
     .await
     .map_err(internal)?;
@@ -451,7 +452,13 @@ async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Re
         return Err(INVALID);
     }
     let mut tx = s.begin_write().await.map_err(internal)?;
-    let (email,origin):(String,String)=sqlx::query_as("SELECT email,origin FROM reports JOIN projects ON projects.id=project WHERE project=$1 AND reports.id=$2").bind(p).bind(r).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or(MISSING)?;
+    let email: String = sqlx::query_scalar("SELECT email FROM reports WHERE project=$1 AND id=$2")
+        .bind(p)
+        .bind(r)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or(MISSING)?;
     let (kind, author) = team
         .map(|t| ("Team", t.email.as_str()))
         .unwrap_or(("Visitor", email.as_str()));
@@ -501,7 +508,8 @@ async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Re
                 to: email,
                 subject: "A reply to your feedback".into(),
                 body: format!(
-                    "Read the reply and continue the conversation:\n{origin}/feedback/open#{token}"
+                    "Read the reply and continue the conversation:\n{}/feedback/open#{token}",
+                    s.team_origin
                 ),
             },
             time,
@@ -583,16 +591,13 @@ async fn resolve(
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .find_map(|v| v.trim().strip_prefix("hintstitch_report="))
-        .filter(|token| !token.is_empty());
-    if let Some(token) = cookie {
-        match resolve_bearer(s, token, h, uri, write).await {
-            Ok((p, r)) if r == handle => return Ok((p, r)),
-            Err(e) if e.0 != StatusCode::NOT_FOUND => return Err(e),
-            _ => (),
-        }
+        .filter(|token| !token.is_empty())
+        .ok_or(MISSING)?;
+    let (project, report) = resolve_bearer(s, cookie, h, uri, write).await?;
+    if report != handle {
+        return Err(MISSING);
     }
-    // Before fragment links, email used the bearer itself as the path segment.
-    resolve_bearer(s, handle, h, uri, write).await
+    Ok((project, report))
 }
 
 async fn resolve_bearer(
@@ -604,9 +609,7 @@ async fn resolve_bearer(
 ) -> Api<(String, String)> {
     let hash = secrets::hash(token);
     let (p,r):(String,String)=sqlx::query_as("SELECT project,id FROM reports WHERE (link_digest=$1 AND link_expires>$2) OR id=(SELECT report FROM conversation_links WHERE digest=$3 AND expires>$4)").bind(&hash).bind(now()).bind(&hash).bind(now()).fetch_optional(&s.db).await.map_err(internal)?.ok_or(MISSING)?;
-    project_origin(s, &p, h, uri, write)
-        .await
-        .map_err(|_| MISSING)?;
+    check_origin(&s.team_origin, h, uri, write).map_err(|_| MISSING)?;
     Ok((p, r))
 }
 async fn public_image(

@@ -24,13 +24,25 @@ trap 'rm -f "$env_file"' EXIT
 python3 - "$env_file" <<'PY'
 import json, os, sys
 keys = ["TEAM_ORIGIN","ADMIN_EMAIL","APP_ORIGIN","PROJECT_ID","SMTP_HOST","SMTP_FROM",
-        "SMTP_PORT","SMTP_USER","OLLAMA_URL","AI_MODEL","CHATGPT_REDIRECT_URI"]
+        "SMTP_PORT","SMTP_USER","AI_URL","CHATGPT_REDIRECT_URI"]
 with open(sys.argv[1], "w") as file:
     json.dump({k:os.environ[k] for s in keys if (k := "HINTSTITCH_" + s) in os.environ},file)
 PY
-bindings="DATABASE_URL=${SECRET_PREFIX}-database:latest,HINTSTITCH_MASTER_KEY=${SECRET_PREFIX}-master:latest,HINTSTITCH_PROXY_KEY=${SECRET_PREFIX}-proxy:latest"
+bindings="DATABASE_URL=${SECRET_PREFIX}-database:latest,HINTSTITCH_MASTER_KEY=${SECRET_PREFIX}-master:latest"
 if [[ -n ${HINTSTITCH_SMTP_USER:-} ]]; then bindings+=",HINTSTITCH_SMTP_PASSWORD=${SECRET_PREFIX}-smtp:latest"; fi
 if [[ -n ${CHATGPT_SECRET_NAME:-} ]]; then bindings+=",HINTSTITCH_CHATGPT_CLIENT_SECRET=${CHATGPT_SECRET_NAME}:latest"; fi
+if [[ -n ${HINTSTITCH_AI_URL:-} && -n ${HINTSTITCH_AI_KEY:-} ]]; then
+  secret="${SECRET_PREFIX}-ai-key"
+  if ! gcloud secrets describe "$secret" --project="$PROJECT" >/dev/null; then
+    gcloud secrets create "$secret" --project="$PROJECT" --replication-policy=automatic
+  fi
+  # Pin the key to the revision that uses this endpoint, including on rollback.
+  version=$(printf %s "$HINTSTITCH_AI_KEY" | gcloud secrets versions add "$secret" --project="$PROJECT" --data-file=- --format='value(name)')
+  version=${version##*/}
+  [[ $version =~ ^[1-9][0-9]*$ ]] || { echo "Missing AI key version" >&2; exit 1; }
+  gcloud secrets add-iam-policy-binding "$secret" --project="$PROJECT" --member="serviceAccount:$RUNTIME_ACCOUNT" --role=roles/secretmanager.secretAccessor --format='value(etag)'
+  bindings+=",HINTSTITCH_AI_KEY=${secret}:${version}"
+fi
 access=--invoker-iam-check
 if [[ ${PUBLIC_ACCESS:-0} == 1 ]]; then access=--no-invoker-iam-check; fi
 gcloud run deploy "$SERVICE" --project="$PROJECT" --region="$REGION" --image="$IMAGE" \

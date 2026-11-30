@@ -5,7 +5,7 @@ import { api } from "./data";
 import { Brand, Form } from "./forms";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { mountVerificationCode } from "../../../../hintstitch-sdk/packages/browser/src/verification-code";
+import { mountVerificationCode } from "./vendor/verification-code";
 
 const challengeKey = "hintstitch.team.challenge";
 

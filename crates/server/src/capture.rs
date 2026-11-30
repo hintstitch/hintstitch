@@ -7,6 +7,8 @@ pub struct Context {
     pub width: u32,
     pub height: u32,
     pub elements: Vec<Element>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<serde_json::Map<String, serde_json::Value>>,
 }
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]

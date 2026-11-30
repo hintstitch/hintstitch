@@ -67,11 +67,7 @@ if ! secret_exists master; then
   openssl rand -base64 32 | tr -d '\n' > "$scratch/master"
   create_secret master
 fi
-if ! secret_exists proxy; then
-  openssl rand -hex 32 | tr -d '\n' > "$scratch/proxy"
-  create_secret proxy
-fi
-for purpose in database master proxy; do grant_read "$purpose"; done
+for purpose in database master; do grant_read "$purpose"; done
 if [[ -n ${HINTSTITCH_SMTP_USER:-} ]]; then
   if ! secret_exists smtp; then
     if [[ -z ${HINTSTITCH_SMTP_PASSWORD:-} ]]; then

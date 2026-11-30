@@ -70,11 +70,12 @@ def build(origin, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("origin", help="HTTPS origin of Hintstitch Server")
+    parser.add_argument("origin", help="Hintstitch Server origin")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     origin = urlsplit(args.origin)
-    if (origin.scheme != "https" or not origin.hostname or origin.username is not None
+    loopback = origin.scheme == "http" and origin.hostname in ("localhost", "127.0.0.1", "::1")
+    if ((origin.scheme != "https" and not loopback) or not origin.hostname or origin.username is not None
             or origin.path not in ("", "/") or origin.query or origin.fragment):
-        parser.error("Supply the HTTPS team origin, including the port if needed.")
+        parser.error("Supply an HTTPS team origin or an HTTP loopback origin.")
     build(args.origin.rstrip("/"), args.output)

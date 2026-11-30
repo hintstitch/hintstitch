@@ -24,6 +24,16 @@ pub struct Smtp {
     pub local_plaintext: bool,
 }
 
+/// HTTP development origins are limited to the local machine.
+pub fn valid_origin(origin: &str) -> bool {
+    let Ok(url) = Url::parse(origin) else {
+        return false;
+    };
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+    url.origin().ascii_serialization() == origin
+        && (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+}
+
 impl Config {
     #[cfg(feature = "postgres")]
     pub fn cloud_run() -> Result<Self> {
@@ -69,10 +79,9 @@ impl Config {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
                 "invalid project ID"
             );
-            let url = Url::parse(origin)?;
             ensure!(
-                url.scheme() == "https" && url.origin().ascii_serialization() == *origin,
-                "project origin must be a canonical HTTPS origin"
+                valid_origin(origin),
+                "project origin must be a canonical HTTPS or HTTP loopback origin"
             );
         }
         if self.smtp.local_plaintext {
@@ -83,5 +92,31 @@ impl Config {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_origin;
+
+    #[test]
+    fn plaintext_origins_are_limited_to_canonical_loopback_addresses() {
+        for origin in [
+            "http://127.0.0.1:14731",
+            "http://localhost",
+            "http://[::1]:8080",
+            "https://app.example.org",
+        ] {
+            assert!(valid_origin(origin), "{origin}");
+        }
+        for origin in [
+            "http://app.example.org",
+            "http://localhost.example.org",
+            "http://0.0.0.0:8080",
+            "http://user@localhost",
+            "http://localhost/path",
+        ] {
+            assert!(!valid_origin(origin), "{origin}");
+        }
     }
 }

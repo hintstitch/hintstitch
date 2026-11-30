@@ -1,8 +1,10 @@
 # Read Hintstitch reports in ChatGPT, Codex and Claude Code
 
-The MCP endpoint is the HTTPS origin of Hintstitch Server followed by `/mcp`. Use the HTTPS team origin configured on the server. The local Compose example uses `https://team.localhost:8443`. Rebuild both the server and web images after upgrading an existing installation.
+With the plugin connected, you can refer to a report while working in your repository. For example, if a visitor reports a layout issue, ask Codex or Claude Code: “Open the Hintstitch report about the clipped Save button. Look at the annotated screenshot and the visitor’s comments, then find the component responsible and fix the layout.”
 
-A team member signs in with their usual email code and approves read access. The plugin can list finalized reports, read their comments and conversation, and retrieve the attached annotated PNG. Finishing the widget handoff makes a report eligible. Permissions follow current team memberships on every read. Administrators see all projects. The access token lasts one hour. Reconnect when it expires.
+The MCP endpoint is the configured Hintstitch Server origin followed by `/mcp`. Local Compose serves it at `http://localhost:8080/mcp`. Use your public HTTPS origin for a shared installation.
+
+A team member signs in with their usual email code and approves read access. The plugin can list finalized reports, read their comments and conversation, and retrieve the attached annotated PNG. Submitting feedback without AI makes the report eligible immediately. With AI enabled, the visitor chooses when to finish the handoff. Permissions follow current team memberships on every read. Administrators see all projects. The access token lasts one hour. Reconnect when it expires.
 
 ## ChatGPT
 
@@ -14,25 +16,25 @@ See [Connect a private MCP server to ChatGPT](https://developers.openai.com/plug
 
 ## Codex
 
-For the local demo, trust the Caddy CA as described in [deployment](deployment.md). The following commands connect the CLI directly. Replace the origin with the deployed team origin for a shared installation.
+The following commands connect the CLI directly. Replace the origin with the deployed team origin for a shared installation.
 
 ```sh
-codex mcp add hintstitch --url https://team.localhost:8443/mcp --oauth-client-id hintstitch-codex --oauth-resource https://team.localhost:8443/mcp
+codex mcp add hintstitch --url http://localhost:8080/mcp --oauth-client-id hintstitch-codex --oauth-resource http://localhost:8080/mcp
 codex mcp login hintstitch --scopes reports:read
 ```
 
-Complete the browser approval, then open a Codex chat and ask for a report. Codex uses a loopback callback with PKCE. Clients that use dynamic registration can register their loopback callback at the discovered registration endpoint. If the CLI needs a CA file for the local demo, run it with `SSL_CERT_FILE=/tmp/hintstitch-local-ca.crt` after exporting the public certificate as described in the deployment guide.
+Complete the browser approval, then open a Codex chat and ask for a report. Codex uses a loopback callback with PKCE. Clients that use dynamic registration can register their loopback callback at the discovered registration endpoint.
 
 ## Claude Code
 
 From the repository root, generate the plugin for your team origin into a directory you can keep. Start Claude Code with the generated plugin directory:
 
 ```sh
-python3 integrations/package-plugin.py https://team.localhost:8443 ~/.local/share/hintstitch/plugins
+python3 integrations/package-plugin.py http://localhost:8080 ~/.local/share/hintstitch/plugins
 claude --plugin-dir ~/.local/share/hintstitch/plugins/claude-code
 ```
 
-For the local demo, trust the Caddy CA in the browser and set `NODE_EXTRA_CA_CERTS=/tmp/hintstitch-local-ca.crt` when starting Claude Code if the CLI needs the exported CA. In Claude Code open `/mcp`, select Hintstitch Server and authenticate with your team email. Approve read access, then ask for the latest finalized report and its screenshot.
+In Claude Code open `/mcp`, select Hintstitch Server and authenticate with your team email. Approve read access, then ask for the latest finalized report and its screenshot.
 
 For a persistent installation use `claude plugin marketplace add ~/.local/share/hintstitch/plugins` followed by `claude plugin install hintstitch@hintstitch-team`. The generated `hintstitch-claude-code.zip` contains the standalone plugin directory contents. [Claude Code MCP authentication](https://code.claude.com/docs/en/mcp)
 
@@ -41,7 +43,7 @@ For a persistent installation use `claude plugin marketplace add ~/.local/share/
 Generate portable plugin manifests and ZIPs for the actual domain. The packages contain the MCP connection settings. The ChatGPT client secret is supplied separately at connection time.
 
 ```sh
-python3 integrations/package-plugin.py https://team.localhost:8443 /tmp/hintstitch-plugins
+python3 integrations/package-plugin.py http://localhost:8080 /tmp/hintstitch-plugins
 codex plugin marketplace add /tmp/hintstitch-plugins
 codex plugin add hintstitch@hintstitch-team
 ```
@@ -53,5 +55,5 @@ The output also includes `hintstitch-chatgpt.zip` for package-based distribution
 | Tool | Input | Result |
 | --- | --- | --- |
 | `list_reports` | Optional `offset` and `limit` (1–100) | Accessible finalized reports in reverse creation order and the next offset |
-| `get_report` | `report_id` from the list | General comment, project, status, path, annotation context, screenshot availability and chronological conversation |
+| `get_report` | `report_id` from the list | General comment, project, status, path, annotation context, application-supplied JSON in `context.app` when available, screenshot availability and chronological conversation |
 | `get_screenshot` | `report_id` | Inline PNG image content when attached |

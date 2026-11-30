@@ -12,7 +12,8 @@ export function ProjectSettings({
   onSaved: (id: string) => void;
 }) {
   const [id, setId] = useState(""),
-    [origin, setOrigin] = useState("");
+    [origin, setOrigin] = useState(""),
+    [identityPublicKey, setIdentityPublicKey] = useState("");
   return (
     <section className="settings">
       <h2>Projects</h2>
@@ -24,6 +25,7 @@ export function ProjectSettings({
           onClick={() => {
             setId(p.id);
             setOrigin(p.origin);
+            setIdentityPublicKey(p.identityPublicKey ?? "");
           }}
         >
           <b>{p.id}</b>
@@ -32,10 +34,11 @@ export function ProjectSettings({
       ))}
       <Form
         submit={async () => {
-          await api("projects", "POST", { id, origin });
+          await api("projects", "POST", { id, origin, identityPublicKey: identityPublicKey.trim() || null });
           onSaved(id);
           setId("");
           setOrigin("");
+          setIdentityPublicKey("");
         }}
       >
         {(busy) => (
@@ -50,7 +53,7 @@ export function ProjectSettings({
               />
             </label>
             <label>
-              HTTPS origin
+              App origin
               <Input
                 required
                 type="url"
@@ -58,6 +61,11 @@ export function ProjectSettings({
                 value={origin}
                 onChange={(e) => setOrigin(e.target.value)}
               />
+            </label>
+            <label>
+              Visitor identity public key (optional)
+              <Input value={identityPublicKey} onChange={(e) => setIdentityPublicKey(e.target.value)}
+                placeholder="Ed25519 public key (base64url)" spellCheck={false} />
             </label>
             <Button disabled={busy}>Save project</Button>
           </>

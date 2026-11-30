@@ -4,6 +4,7 @@ export interface User {
   admin: boolean;
 }
 export interface Project {
+  identityPublicKey?: string | null;
   id: string;
   origin: string;
 }
@@ -21,6 +22,7 @@ export interface Thread {
   context?: {
     width: number;
     height: number;
+    app?: Record<string, unknown>;
     elements: { tag: string; note: string; bounds: number[] }[];
   } | null;
   report: Report;

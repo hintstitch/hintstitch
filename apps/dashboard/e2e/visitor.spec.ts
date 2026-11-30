@@ -9,14 +9,14 @@ import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { PNG } from "pngjs";
 
-const team = "https://team.localhost:8443",
-  demo = "https://app.localhost:8443",
+const team = "http://localhost:8080",
+  demo = "http://127.0.0.1:4173",
   mail = "http://127.0.0.1:8025/api/v1";
 async function letter(
   request: APIRequestContext,
   email: string,
   subject: string,
-  exclude = "",
+  exclude: string[] = [],
 ) {
   let body = "";
   await expect
@@ -25,7 +25,7 @@ async function letter(
         const result = await request.get(mail + "/messages?limit=100");
         const row = (await result.json()).messages.find(
           (m: any) =>
-            m.ID !== exclude &&
+            !exclude.includes(m.ID) &&
             m.Subject === subject &&
             m.To.some((a: any) => a.Address === email),
         );
@@ -47,7 +47,7 @@ async function signIn(
 ) {
   const old = (
     await (await request.get(mail + "/messages?limit=100")).json()
-  ).messages.find(
+  ).messages.filter(
     (m: any) =>
       m.Subject === "Hintstitch verification code" &&
       m.To.some((a: any) => a.Address === email),
@@ -61,7 +61,7 @@ async function signIn(
     request,
     email,
     "Hintstitch verification code",
-    old?.ID,
+    old.map((m: { ID: string }) => m.ID),
   );
   const code = body.match(/\b\d{6}\b/)![0];
   if (button === "Verify code")
@@ -109,6 +109,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   request,
 }) => {
   const liveAI = process.env.HINTSTITCH_LIVE_AI_TEST === "1";
+  const reviewLabel = liveAI ? "Send & chat with AI" : "Review feedback";
   if (liveAI) test.setTimeout(540000);
   const stamp = Date.now(),
     member = "member" + stamp + "@example.org",
@@ -118,7 +119,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   await signIn(page, request, admin, "Sign in");
   await page.getByRole("button", { name: "Projects", exact: true }).click();
   await page.getByLabel("Project ID").fill("atlas");
-  await page.getByLabel("HTTPS origin").fill(demo);
+  await page.getByLabel("App origin").fill(demo);
   await page.getByRole("button", { name: "Save project" }).click();
   await expect(page.locator(".record")).toContainText(demo);
   await page.getByRole("button", { name: "Members", exact: true }).click();
@@ -137,15 +138,33 @@ test("verified visitor and invited teammate complete a private conversation", as
   ).toBeVisible();
   const customer = await browser.newPage({
     ignoreHTTPSErrors: true,
-    viewport: { width: 700, height: 620 },
+    viewport: { width: 1000, height: 800 },
+  });
+  const cdp = await customer.context().newCDPSession(customer);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.setCookieControls", {
+    enableThirdPartyCookieRestriction: true,
   });
   await customer.goto(demo + "/?secret=omit#fragment");
   await customer.evaluate(() => scrollTo(0, 100));
   await expect(customer.locator("[data-hintstitch-widget]")).toHaveCount(1);
-  const rect = await customer.locator("input").first().boundingBox();
-  await customer.getByRole("button", { name: "Give feedback" }).focus();
+  await customer.getByRole("button", { name: "Feedback", exact: true }).focus();
   await customer.keyboard.press("Enter");
   await signIn(customer, request, visitor, "Verify code");
+  await expect(customer.getByRole("toolbar")).toBeVisible();
+  await customer.reload();
+  const greeting = customer.getByRole("heading", { name: "Hello, world." });
+  await customer.getByRole("button", { name: "Wave back" }).click();
+  await expect(customer.getByRole("status")).toContainText("Wave received");
+  // Add a private input to the test page to exercise screenshot redaction.
+  await customer.evaluate(() => {
+    const input = document.createElement("input");
+    input.value = "Private test data";
+    input.style.cssText = "position:fixed;left:24px;top:90px";
+    document.body.append(input);
+  });
+  const rect = await customer.locator("body > input").boundingBox();
+  await customer.getByRole("button", { name: "Feedback", exact: true }).click();
   await expect(
     customer.getByRole("toolbar", { name: "Feedback tools" }),
   ).toBeVisible();
@@ -160,17 +179,19 @@ test("verified visitor and invited teammate complete a private conversation", as
     };
   });
   await customer
-    .getByRole("button", { name: "Send & chat with AI", exact: true })
+    .getByRole("button", { name: reviewLabel, exact: true })
     .click();
   await expect(customer.getByRole("alert")).toContainText(
     "still send a text report",
   );
   await customer.getByRole("button", { name: "Back to tools" }).click();
   await customer
-    .getByRole("button", { name: "Send & chat with AI", exact: true })
+    .getByRole("button", { name: reviewLabel, exact: true })
     .click();
   const preview = customer.getByAltText("Screenshot preview");
   await expect(preview).toBeVisible();
+  await customer.getByText("App context", { exact: true }).click();
+  await expect(customer.locator(".metadata pre")).toContainText('"waves": 1');
   const bytes = await preview.evaluate(async (img: HTMLImageElement) =>
     Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())),
   );
@@ -184,16 +205,15 @@ test("verified visitor and invited teammate complete a private conversation", as
   await expect(preview).toHaveCount(0);
   await customer.getByRole("button", { name: "Back to tools" }).click();
   await customer.getByRole("button", { name: "Select element" }).click();
-  await customer.getByRole("heading", { name: "Checkout" }).click();
+  await greeting.click();
   await expect(customer.getByRole("toolbar")).toBeVisible();
   await expect(customer.locator(".page-marks rect")).toHaveCount(1);
-  await customer.getByLabel("Comment text").fill("Check this heading.");
+  await customer.getByLabel("Comment text").fill("Check this greeting.");
   await customer.getByRole("button", { name: "Done", exact: true }).click();
-  await customer.getByRole("button", { name: "Send & chat with AI" }).click();
-  await expect(customer.getByText("h1 · Check this heading.")).toBeVisible();
+  await customer.getByRole("button", { name: reviewLabel }).click();
+  await expect(customer.getByText("h1 · Check this greeting.")).toBeVisible();
   await expect(preview).toBeVisible();
-  const heading = (await customer
-    .getByRole("heading", { name: "Checkout" })
+  const heading = (await greeting
     .boundingBox())!;
   const marked = await preview.evaluate(async (img: HTMLImageElement) =>
     Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())),
@@ -215,7 +235,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   await customer.mouse.move(100, 40, { steps: 8 });
   await customer.mouse.up();
   await customer
-    .getByRole("button", { name: "Send & chat with AI", exact: true })
+    .getByRole("button", { name: reviewLabel, exact: true })
     .click();
   const annotated = PNG.sync.read(
     Buffer.from(
@@ -230,7 +250,7 @@ test("verified visitor and invited teammate complete a private conversation", as
       4 * (40 * annotated.width + 65) + 3,
     ),
   ]).toEqual([0, 255, 0]);
-  const comment = "Save button disappears on mobile " + stamp;
+  const comment = "Could we personalize the greeting? " + stamp;
   await customer
     .getByRole("textbox", { name: "General comment", exact: true })
     .fill(comment);
@@ -240,20 +260,22 @@ test("verified visitor and invited teammate complete a private conversation", as
       path: process.env.HINTSTITCH_PREVIEW_DIR + "/widget.png",
     });
   }
-  const feedback = "**/projects/atlas/feedback";
-  await customer.route(
-    feedback,
-    async (route) => {
-      const result = await route.fetch();
-      expect(result.status()).toBe(201);
-      await route.abort();
-    },
-    { times: 1 },
-  );
-  await customer.getByRole("button", { name: "Send feedback" }).click();
+  // Lose the first receipt after the real browser request has committed.
+  await customer.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (response.status === 201 && new URL(response.url).pathname.endsWith("/feedback")) {
+        window.fetch = original;
+        throw new TypeError("Connection interrupted before receipt");
+      }
+      return response;
+    };
+  });
+  await customer.getByRole("button", { name: liveAI ? "Send feedback" : "Send to team" }).click();
   await customer.getByRole("button", { name: "Retry submission" }).click();
-  await expect(customer.getByText("Feedback received")).toBeVisible();
   if (liveAI) {
+    await expect(customer.getByText("Feedback received")).toBeVisible();
     const replies = customer
       .getByRole("log", { name: "AI conversation" })
       .locator("article p");
@@ -273,7 +295,7 @@ test("verified visitor and invited teammate complete a private conversation", as
     );
     await customer
       .getByLabel("Your reply")
-      .fill("It disappears after I change the shipping address.");
+      .fill("I would like the greeting to include my name.");
     await customer.getByRole("button", { name: "Reply to AI" }).click();
     await expect(streaming).toBeVisible({ timeout: 245000 });
     await expect(customer.locator(".typing-dots")).toBeHidden();
@@ -285,11 +307,10 @@ test("verified visitor and invited teammate complete a private conversation", as
       10,
     );
   }
-  if (liveAI)
-    await customer
-      .getByLabel("Your reply")
-      .fill("Please check the mobile checkout first.");
-  await customer.getByRole("button", { name: "Finish & send to team" }).click();
+  if (liveAI) {
+    await customer.getByLabel("Your reply").fill("Please update the greeting first.");
+    await customer.getByRole("button", { name: "Finish & send to team" }).click();
+  }
   await expect(
     customer.getByRole("heading", { name: "Feedback handed to the team" }),
   ).toBeVisible();
@@ -297,18 +318,18 @@ test("verified visitor and invited teammate complete a private conversation", as
     customer.getByRole("button", { name: "Reply to AI" }),
   ).toHaveCount(0);
   const link = (await letter(request, visitor, "Your Hintstitch report")).match(
-    /https:\/\/\S+/,
+    /https?:\/\/\S+/,
   )![0];
-  await teammate.getByRole("button", { name: new RegExp(comment) }).click();
+  await teammate.getByRole("button").filter({ hasText: comment }).click();
   await expect(
     teammate.getByAltText("Submitted viewport screenshot"),
   ).toBeVisible();
   await expect(
-    teammate.getByRole("listitem").filter({ hasText: "Check this heading." }),
+    teammate.getByRole("listitem").filter({ hasText: "Check this greeting." }),
   ).toBeVisible();
   if (liveAI)
     await expect(
-      teammate.getByText("It disappears after I change the shipping address.", {
+      teammate.getByText("I would like the greeting to include my name.", {
         exact: true,
       }),
     ).toBeVisible();
@@ -317,10 +338,11 @@ test("verified visitor and invited teammate complete a private conversation", as
   ).toBeVisible();
   if (liveAI)
     await expect(
-      teammate.getByText("Please check the mobile checkout first.", {
+      teammate.getByText("Please update the greeting first.", {
         exact: true,
       }),
     ).toBeVisible();
+  await expect(teammate.getByRole("region", { name: "App context" })).toContainText('"waves": 1');
   await teammate.getByLabel("Report status").selectOption("In progress");
   await teammate
     .getByPlaceholder("Write a reply…")
@@ -328,17 +350,18 @@ test("verified visitor and invited teammate complete a private conversation", as
   await teammate.getByRole("button", { name: "Send reply" }).click();
   const followup = (
     await letter(request, visitor, "A reply to your feedback")
-  ).match(/https:\/\/\S+/)![0];
+  ).match(/https?:\/\/\S+/)![0];
   const reader = await browser.newPage({
     ignoreHTTPSErrors: true,
     viewport: { width: 390, height: 780 },
   });
   const emailed = new URL(followup);
+  expect(emailed.origin).toBe(team);
   expect(emailed.pathname).toBe("/feedback/open");
   expect(emailed.hash).toMatch(/^#[A-Za-z0-9_-]{43}$/);
   await reader.goto(followup);
   await expect(
-    reader.getByRole("listitem").filter({ hasText: "Check this heading." }),
+    reader.getByRole("listitem").filter({ hasText: "Check this greeting." }),
   ).toBeVisible();
   await expect(reader.getByText("Which browser did you use?")).toBeVisible();
   expect(new URL(reader.url()).hash).toBe("");
@@ -384,7 +407,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   }
   await teammate.setViewportSize({ width: 390, height: 780 });
   await teammate.reload();
-  await teammate.getByRole("button", { name: new RegExp(comment) }).click();
+  await teammate.getByRole("button").filter({ hasText: comment }).click();
   await expect(
     teammate.getByRole("button", { name: "Inbox", exact: true }).last(),
   ).toBeVisible();
@@ -434,7 +457,7 @@ test("expired visitor session preserves the frozen draft across verification", a
     } else if (request.url().endsWith("/assistant")) {
       aiCalls++;
       const { turn, body } = request.postDataJSON();
-      const activity = page.getByRole("status");
+      const activity = page.getByRole("dialog", { name: "Hintstitch feedback" }).getByRole("status");
       await expect(activity).toContainText(
         turn === 0 ? "Reviewing your feedback" : "Preparing a reply",
       );
@@ -446,7 +469,7 @@ test("expired visitor session preserves the frozen draft across verification", a
           body: JSON.stringify({ type: "delta", text: "Incomplete" }) + "\n",
         });
       else {
-        const history = [{ kind: "AI", body: "What happened after checkout?" }];
+        const history = [{ kind: "AI", body: "Which greeting would you like?" }];
         if (turn === 1)
           history.push(
             { kind: "Visitor", body },
@@ -456,10 +479,12 @@ test("expired visitor session preserves the frozen draft across verification", a
       }
     } else if (request.url().endsWith("/challenges")) {
       await route.fulfill({ status: 202, json: { challengeId: "test" } });
+    } else if (request.method() === "POST" && request.url().endsWith("/sessions")) {
+      await route.fulfill({ status: 200, json: { accessToken: "visitor-token" } });
     } else await route.fulfill({ status: 204 });
   });
   await page.goto(demo + "/?private=omitted#secret");
-  await page.getByRole("button", { name: "Give feedback" }).click();
+  await page.getByRole("button", { name: "Feedback", exact: true }).click();
   await page
     .getByRole("toolbar")
     .getByRole("button", { name: "Send & chat with AI" })
@@ -468,7 +493,7 @@ test("expired visitor session preserves the frozen draft across verification", a
     .getByLabel("General comment", { exact: true })
     .fill("Keep this exact comment.");
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Give feedback" }).click();
+  await page.getByRole("button", { name: "Feedback", exact: true }).click();
   await page
     .getByRole("toolbar")
     .getByRole("button", { name: "Send & chat with AI" })
@@ -521,7 +546,7 @@ test("expired visitor session preserves the frozen draft across verification", a
   await expect(page.getByText("Feedback received")).toBeVisible();
   await page.getByRole("button", { name: "Retry AI response" }).click();
   await expect(page.getByRole("log")).toContainText(
-    "What happened after checkout?",
+    "Which greeting would you like?",
   );
   await page.getByLabel("Your reply").fill("The confirmation was missing.");
   await page.getByRole("button", { name: "Reply to AI" }).click();
@@ -529,11 +554,11 @@ test("expired visitor session preserves the frozen draft across verification", a
     "That explains the missing confirmation.",
   );
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Give feedback" }).click();
+  await page.getByRole("button", { name: "Feedback", exact: true }).click();
   await expect(page.getByRole("log")).toContainText(
     "The confirmation was missing.",
   );
-  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Hintstitch feedback" }).getByRole("status")).toHaveCount(0);
   await page.getByLabel("Your reply").fill("Include this final note.");
   await page.getByRole("button", { name: "Finish & send to team" }).click();
   await page.getByRole("button", { name: "Retry handoff" }).click();
@@ -555,7 +580,7 @@ test("toolbar replaces its launcher and grows left from the same corner", async 
     route.fulfill({ status: 204 }),
   );
   await page.goto(demo);
-  const launcher = page.getByRole("button", { name: "Give feedback" });
+  const launcher = page.getByRole("button", { name: "Feedback", exact: true });
   const initial = (await launcher.boundingBox())!;
   await launcher.click();
   const dialog = page.getByRole("dialog");
@@ -603,21 +628,21 @@ test("selecting a live control pins it without activating it", async ({
   await page.goto(demo);
   await page.evaluate(() => {
     const button = document.createElement("button");
-    button.textContent = "Apply discount";
+    button.textContent = "Assign task";
     button.style.cssText = "position:fixed;inset:8px auto auto 8px";
     for (const type of ["pointerdown", "click"])
       button.addEventListener(type, () => (button.dataset.activated = "yes"));
     document.body.append(button);
   });
-  await page.getByRole("button", { name: "Give feedback" }).click();
-  const target = page.getByRole("button", { name: "Apply discount" });
+  await page.getByRole("button", { name: "Feedback", exact: true }).click();
+  const target = page.getByRole("button", { name: "Assign task" });
   await page.getByRole("button", { name: "Select element" }).click();
   await target.hover();
   await expect(page.locator(".page-marks rect")).toHaveCount(1);
   await target.click();
   await expect(target).not.toHaveAttribute("data-activated", "yes");
   await expect(page.getByRole("toolbar")).toBeVisible();
-  await page.getByLabel("Comment text").fill("Discount is missing.");
+  await page.getByLabel("Comment text").fill("Assignment is missing.");
   await page.getByRole("button", { name: "Done" }).click();
   await page.getByRole("button", { name: "Comment", exact: true }).click();
   await page.mouse.move(30, 280);
@@ -635,13 +660,13 @@ test("selecting a live control pins it without activating it", async ({
   await page.getByRole("button", { name: "Send & chat with AI" }).click();
   await expect(page.getByAltText("Screenshot preview")).toBeVisible();
   await expect(page.getByRole("listitem")).toHaveText([
-    "button · Discount is missing.",
+    "button · Assignment is missing.",
     "Page note · Updated page note",
   ]);
   await page.setViewportSize({ width: 390, height: 480 });
   const send = page.getByRole("button", { name: "Send feedback", exact: true });
   const hint =
-    "After you send, Hintstitch AI will reply here and may ask a follow-up question.";
+    "Your comment, annotations and any screenshot will be shared with the configured AI service for follow-up questions.";
   await expect(send).toHaveAccessibleDescription(hint);
   await expect(page.getByText(hint)).toBeInViewport({ ratio: 1 });
   await expect(send).toBeInViewport({ ratio: 1 });
@@ -697,12 +722,12 @@ test("streaming follows the latest text and preserves a visitor's reading positi
       );
     };
   });
-  await page.getByRole("button", { name: "Give feedback" }).click();
+  await page.getByRole("button", { name: "Feedback", exact: true }).click();
   await page.getByRole("button", { name: "Send & chat with AI" }).click();
   await page
     .getByRole("button", { name: "Send feedback", exact: true })
     .click();
-  await expect(page.getByRole("status")).toContainText("Reviewing");
+  await expect(page.getByRole("dialog", { name: "Hintstitch feedback" }).getByRole("status")).toContainText("Reviewing");
   const log = page.getByRole("log");
   const position = () => log.evaluate((el) => el.scrollTop);
   const gap = () =>
@@ -756,4 +781,24 @@ test("streaming follows the latest text and preserves a visitor's reading positi
   await jump.press("Enter");
   await expect.poll(gap).toBeLessThanOrEqual(1);
   await expect(jump).toBeHidden();
+});
+
+test("a direct submission stays a handoff if AI is enabled after preview", async ({ page }) => {
+  await page.route("**/projects/atlas/sessions", (route) =>
+    route.fulfill({ status: 204, headers: { "Hintstitch-AI-Enabled": "false", "Access-Control-Expose-Headers": "Hintstitch-AI-Enabled" } }),
+  );
+  await page.route("**/projects/atlas/feedback", (route) =>
+    route.fulfill({ status: 201, json: { feedbackId: "direct", finalized: false } }),
+  );
+  const actions: string[] = [];
+  await page.route("**/feedback/direct/*", (route) => {
+    actions.push(new URL(route.request().url()).pathname.split("/").pop()!);
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(demo);
+  await page.getByRole("button", { name: "Feedback", exact: true }).click();
+  await page.getByRole("button", { name: "Review feedback" }).click();
+  await page.getByRole("button", { name: "Send to team" }).click();
+  await expect(page.getByRole("heading", { name: "Feedback handed to the team" })).toBeVisible();
+  expect(actions).toEqual(["handoff"]);
 });

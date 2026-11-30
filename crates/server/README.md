@@ -12,42 +12,35 @@ export HINTSTITCH_MASTER_KEY="$(openssl rand -base64 32)"
 docker run -d --rm --name hintstitch-mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit
 ```
 
-In the same shell, start the service.
+In the same shell, build the dashboard and start the service from the repository root:
 
 ```sh
+(cd apps/dashboard && npm ci && npm run build)
 cargo run --locked -p hintstitch-server -- hintstitch.toml
 ```
 
-Expose the service through the customer application's HTTPS origin. For a local browser walkthrough, use this Caddyfile and trust the local Caddy CA. The proxy must preserve the public Host and the browser's Origin. Keep the upstream on loopback and omit private report paths, cookies, bodies and SMTP credentials from proxy logs.
-
-```caddyfile
-app.localhost {
-    tls internal
-    reverse_proxy /feedback/* 127.0.0.1:8080
-}
-```
+Open [Hintstitch Server](http://localhost:8080). By default the binary reads the dashboard from `apps/dashboard/dist`. Set `HINTSTITCH_DASHBOARD_DIR` for a different build location. For public hosting set `HINTSTITCH_TEAM_ORIGIN` to the external HTTPS origin. [Docker and optional Caddy setup](../../docs/deployment.md)
 
 For a production SMTP relay, set the host and submission port, omit `local_plaintext`, and set `username` plus the `HINTSTITCH_SMTP_PASSWORD` environment variable when authentication is required. The adapter requires STARTTLS in this mode. Use a sender address authorized by the relay. The plaintext option is limited to local unauthenticated testing.
 
 ## Submit and read a report
 
-Run these commands with curl and jq through the HTTPS proxy. Open Mailpit at <http://localhost:8025> to read the two messages. The project ID and browser origin must match the configuration.
+Run these commands with curl and jq against the public Hintstitch origin. Open Mailpit at <http://localhost:8025> to read the two messages. The project ID and browser origin must match the configuration.
 
 ```sh
-origin=https://app.localhost
-api="$origin/feedback/v1/projects/demo"
-jar="$(mktemp)"
+origin=http://127.0.0.1:4173
+api="http://localhost:8080/feedback/v1/projects/demo"
 id="$(curl -fsS -H "Origin: $origin" --json '{"email":"visitor@example.org"}' "$api/challenges" | jq -r .challengeId)"
 printf 'Code from Mailpit: '
 read -r code
-curl -fsS -c "$jar" -H "Origin: $origin" --json "$(jq -n --arg id "$id" --arg code "$code" '{challengeId:$id,code:$code}')" "$api/sessions"
-curl -fsS -b "$jar" "$api/sessions"
-curl -fsS -b "$jar" -H "Origin: $origin" -H 'Idempotency-Key: walkthrough-1' --json '{"comment":"The save button is hard to find."}' "$api/feedback"
-rm "$jar"
+token="$(curl -fsS -H "Origin: $origin" --json "$(jq -n --arg id "$id" --arg code "$code" '{challengeId:$id,code:$code}')" "$api/sessions" | jq -er .accessToken)"
+curl -fsS -H "Authorization: Bearer $token" -H "Origin: $origin" "$api/sessions"
+curl -fsS -H "Authorization: Bearer $token" -H "Origin: $origin" -H 'Idempotency-Key: walkthrough-1' --json '{"comment":"The save button is hard to find."}' "$api/feedback"
+unset token
 ```
 
 Open the private link from the second email in a fresh browser window. It displays the submitted comment and its UTC receipt date. Repeating the submission with the same visitor, key and comment returns the original feedback ID.
 
 ## Delivery and recovery
 
-Verification codes expire after ten minutes. Sessions and report links expire after thirty days. SQLite serializes competing submissions, stores encrypted mail payloads alongside their originating records and retains pending mail across restarts. The worker retries failed deliveries with exponential backoff capped at one hour until expiry. An interrupted SMTP acknowledgement can cause a duplicate email containing the same code or link. Report text and visitor addresses are stored in the database. Restrict filesystem access to the service account.
+Verification codes expire after ten minutes. Visitor sessions expire after eight hours. Team sessions and private report links expire after thirty days. SQLite serializes competing submissions, stores encrypted mail payloads alongside their originating records and retains pending mail across restarts. The worker retries failed deliveries with exponential backoff capped at one hour until expiry. An interrupted SMTP acknowledgement can cause a duplicate email containing the same code or link. Report text and visitor addresses are stored in the database. Restrict filesystem access to the service account.

@@ -3,9 +3,11 @@ mod capture;
 mod config;
 mod database;
 mod http;
+mod identity;
 mod mail;
 mod plugin;
 mod plugin_auth;
+mod provider;
 mod secrets;
 mod store;
 mod workspace;
@@ -57,14 +59,24 @@ async fn main() -> Result<()> {
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(mail::work(store.clone(), mail, receiver));
     let app = http::router(store);
-    #[cfg(feature = "postgres")]
     let app = {
         use axum::http::{HeaderValue, header};
         use tower_http::services::{ServeDir, ServeFile};
         use tower_http::set_header::SetResponseHeaderLayer;
-        app.nest_service("/assets", ServeDir::new("/srv/team/assets"))
-            .route_service("/", ServeFile::new("/srv/team/index.html"))
-            .route_service("/oauth/authorize", ServeFile::new("/srv/team/index.html"))
+        let dashboard = std::path::PathBuf::from(
+            std::env::var_os("HINTSTITCH_DASHBOARD_DIR")
+                .unwrap_or_else(|| "apps/dashboard/dist".into()),
+        );
+        let index = ServeFile::new(dashboard.join("index.html"));
+        app.nest_service("/assets", ServeDir::new(dashboard.join("assets")))
+            .route_service("/", index.clone())
+            .route(
+                "/oauth/authorize",
+                axum::routing::get_service(index).layer(SetResponseHeaderLayer::overriding(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("no-store"),
+                )),
+            )
             .layer(SetResponseHeaderLayer::if_not_present(
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static("frame-ancestors 'none'"),

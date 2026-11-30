@@ -35,26 +35,37 @@ async fn open(path: &Path) -> Arc<Store> {
         ("a".into(), "https://app.test".into()),
         ("b".into(), "https://other.test".into()),
     ]);
-    Store::connect(path, projects, Secrets::new(&[7; 32]).unwrap())
+    let mut store = Store::connect(path, projects, Secrets::new(&[7; 32]).unwrap())
         .await
-        .unwrap()
+        .unwrap();
+    Arc::get_mut(&mut store).unwrap().team_origin = "https://team.localhost".into();
+    store
 }
 
 async fn request(
     app: &Router,
     path: &str,
     body: Option<Value>,
-    cookie: &str,
+    credential: &str,
     host: &str,
 ) -> (StatusCode, HeaderMap, String) {
-    let mut req = Request::builder()
-        .uri(path)
-        .header("host", host)
-        .header("cookie", cookie);
+    let mut req = Request::builder().uri(path);
+    if path.starts_with("/feedback/v1/") {
+        req = req
+            .header("host", "team.localhost")
+            .header("origin", format!("https://{host}"));
+        if !credential.is_empty() {
+            req = req.header("authorization", format!("Bearer {credential}"));
+        }
+    } else {
+        req = req.header("host", host).header("cookie", credential);
+        if body.is_some() {
+            req = req.header("origin", format!("https://{host}"));
+        }
+    }
     let payload = if let Some(json) = body {
         req = req
             .method("POST")
-            .header("origin", format!("https://{host}"))
             .header("content-type", "application/json")
             .header("idempotency-key", "stable-key");
         Body::from(json.to_string())
@@ -114,30 +125,24 @@ async fn visitor_flow_survives_retries_and_restart() {
         request(&app, sessions, verify.clone(), "", host),
         request(&app, sessions, verify, "", host)
     );
-    let (ok, reused) = if first.0 == 204 {
+    let (ok, reused) = if first.0 == 200 {
         (first, second)
     } else {
         (second, first)
     };
-    assert_eq!(ok.0, 204);
+    assert_eq!(ok.0, 200);
     assert_eq!(reused.0, 401);
-    let header = ok.1["set-cookie"].to_str().unwrap();
-    for flag in [
-        "Secure",
-        "HttpOnly",
-        "SameSite=Strict",
-        "Path=/feedback/v1/projects/a/",
-    ] {
-        assert!(header.contains(flag));
-    }
-    let cookie = header.split(';').next().unwrap();
-    assert_eq!(request(&app, sessions, None, cookie, host).await.0, 204);
+    assert_eq!(ok.1["hintstitch-ai-enabled"], "false");
+    assert!(!ok.1.contains_key("set-cookie"));
+    let session: Value = serde_json::from_str(&ok.2).unwrap();
+    let bearer = session["accessToken"].as_str().unwrap();
+    assert_eq!(request(&app, sessions, None, bearer, host).await.0, 204);
     assert_eq!(
         request(
             &app,
             "/feedback/v1/projects/b/sessions",
             None,
-            cookie,
+            bearer,
             "other.test"
         )
         .await
@@ -145,7 +150,7 @@ async fn visitor_flow_survives_retries_and_restart() {
         401
     );
     assert_eq!(
-        request(&app, sessions, None, cookie, "other.test").await.0,
+        request(&app, sessions, None, bearer, "other.test").await.0,
         403
     );
     let comment = Some(json!({"comment":"<script>alert(1)</script>"}));
@@ -154,17 +159,21 @@ async fn visitor_flow_survives_retries_and_restart() {
         401
     );
     let (a, b) = tokio::join!(
-        request(&app, feedback, comment.clone(), cookie, host),
-        request(&app, feedback, comment.clone(), cookie, host)
+        request(&app, feedback, comment.clone(), bearer, host),
+        request(&app, feedback, comment.clone(), bearer, host)
     );
     assert_eq!((a.0, b.0), (StatusCode::CREATED, StatusCode::CREATED));
     assert_eq!(a.2, b.2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&a.2).unwrap()["finalized"],
+        true
+    );
     assert_eq!(
         request(
             &app,
             feedback,
             Some(json!({"comment":"changed"})),
-            cookie,
+            bearer,
             host
         )
         .await
@@ -203,7 +212,7 @@ async fn visitor_flow_survives_retries_and_restart() {
         .lines()
         .last()
         .unwrap()
-        .strip_prefix("https://app.test")
+        .strip_prefix("https://team.localhost")
         .unwrap();
     let (landing, token) = path.split_once('#').unwrap();
     assert_eq!(landing, "/feedback/open");
@@ -214,7 +223,8 @@ async fn visitor_flow_survives_retries_and_restart() {
             .0,
         404
     );
-    let (status, headers, body) = request(&app, landing, Some(exchange), "", host).await;
+    let (status, headers, body) =
+        request(&app, landing, Some(exchange), "", "team.localhost").await;
     assert_eq!(status, 200);
     let body: Value = serde_json::from_str(&body).unwrap();
     let path = body["path"].as_str().unwrap();
@@ -222,8 +232,8 @@ async fn visitor_flow_survives_retries_and_restart() {
     let set_cookie = headers["set-cookie"].to_str().unwrap();
     assert!(set_cookie.contains(&format!("Path={path}; Secure; HttpOnly; SameSite=Strict")));
     let report_cookie = set_cookie.split(';').next().unwrap();
-    assert_eq!(request(&app, path, None, "", host).await.0, 404);
-    let (status, headers, html) = request(&app, path, None, report_cookie, host).await;
+    assert_eq!(request(&app, path, None, "", "team.localhost").await.0, 404);
+    let (status, headers, html) = request(&app, path, None, report_cookie, "team.localhost").await;
     assert_eq!(status, 200);
     assert_eq!(headers["referrer-policy"], "no-referrer");
     assert_eq!(headers["cache-control"], "no-store");
@@ -239,12 +249,17 @@ async fn visitor_flow_survives_retries_and_restart() {
         .execute(&store.db)
         .await
         .unwrap();
-    assert_eq!(request(&app, path, None, report_cookie, host).await.0, 404);
+    assert_eq!(
+        request(&app, path, None, report_cookie, "team.localhost")
+            .await
+            .0,
+        404
+    );
     sqlx::query("UPDATE sessions SET expires=0")
         .execute(&store.db)
         .await
         .unwrap();
-    assert_eq!(request(&app, sessions, None, cookie, host).await.0, 401);
+    assert_eq!(request(&app, sessions, None, bearer, host).await.0, 401);
 }
 
 #[tokio::test]
@@ -303,7 +318,7 @@ async fn same_origin_posts_require_browser_origin_even_with_correct_host() {
     let app = router(open(&dir.path().join("db")).await);
     for origin in [None, Some("https://other.test")] {
         let mut req = Request::post("/feedback/v1/projects/a/challenges")
-            .header("host", "app.test")
+            .header("host", "team.localhost")
             .header("content-type", "application/json");
         if let Some(origin) = origin {
             req = req.header("origin", origin);
@@ -425,7 +440,7 @@ async fn rejected_challenge_requests_return_contract_errors_without_queuing_mail
         (oversized.as_str(), StatusCode::PAYLOAD_TOO_LARGE),
     ] {
         let req = Request::post("/feedback/v1/projects/a/challenges")
-            .header("host", "app.test")
+            .header("host", "team.localhost")
             .header("origin", "https://app.test")
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
@@ -447,7 +462,7 @@ async fn rejected_challenge_requests_return_contract_errors_without_queuing_mail
 }
 
 #[tokio::test]
-async fn migrates_v01_receipts_and_private_links() {
+async fn migrates_v01_receipts() {
     use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
     use sqlx::{SqlitePool, migrate::Migrator, sqlite::SqliteConnectOptions};
     let dir = tempdir().unwrap();
@@ -475,17 +490,6 @@ async fn migrates_v01_receipts_and_private_links() {
         .await
         .unwrap();
     assert_eq!(result, SubmitResult::Accepted("existing".into()));
-    let (status, _, body) = request(
-        &router(store),
-        "/feedback/reports/original-link",
-        None,
-        "",
-        "app.test",
-    )
-    .await;
-    assert_eq!(status, 200);
-    assert!(body.contains("Original feedback"));
-    assert!(body.contains("Open"));
 }
 
 #[tokio::test]
@@ -579,7 +583,7 @@ async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
     .await
     .unwrap();
     assert_eq!(send().await.0, 500);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE kind != 'Handoff'")
         .fetch_one(&store.db)
         .await
         .unwrap();
@@ -591,7 +595,7 @@ async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
     let (first, second) = tokio::join!(send(), send());
     assert_eq!(first.0, 204);
     assert_eq!(second.0, 204);
-    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM conversation_links),(SELECT count(*) FROM outbox)").fetch_one(&store.db).await.unwrap();
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM messages WHERE kind != 'Handoff'),(SELECT count(*) FROM conversation_links),(SELECT count(*) FROM outbox)").fetch_one(&store.db).await.unwrap();
     assert_eq!(counts, (1, 1, 2));
 }
 
@@ -635,12 +639,12 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
     let requests = seen.clone();
     let provider = Router::new().route(
-        "/api/chat",
+        "/v1/chat/completions",
         post(move |Json(body): Json<Value>| {
             let requests = requests.clone();
             async move {
                 requests.lock().unwrap().push(body);
-                Json(json!({"message":{"content":"Which action did you expect?"}}))
+                Json(json!({"choices":[{"message":{"content":"Which action did you expect?"}}]}))
             }
         }),
     );
@@ -649,12 +653,18 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
     let worker = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     let dir = tempdir().unwrap();
     let mut store = open(&dir.path().join("db")).await;
-    Arc::get_mut(&mut store).unwrap().ai_endpoint = Some(endpoint);
+    Arc::get_mut(&mut store).unwrap().ai_endpoint = Some(
+        crate::provider::Provider::parse(
+            &format!("{endpoint}/v1/chat/completions?model=test"),
+            None,
+        )
+        .unwrap(),
+    );
     let owner = Visitor {
         project: "a".into(),
         email: "owner@app.test".into(),
     };
-    let ctx = r#"{"width":100,"height":100,"elements":[{"tag":"button","note":"Missing","bounds":[2,6,20,10]}]}"#;
+    let ctx = r#"{"app":{"period":"internal-period"},"width":100,"height":100,"elements":[{"tag":"button","note":"Missing","bounds":[2,6,20,10]}]}"#;
     let SubmitResult::Accepted(report) = store
         .submit_with_capture(
             Submission::new(&owner, "draft", "Unexpected checkout").unwrap(),
@@ -680,18 +690,12 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
     let path = format!("/feedback/v1/projects/a/feedback/{report}/assistant");
     let first = Some(json!({"turn":0,"body":"","locale":"en"}));
     assert_eq!(
-        request(
-            &app,
-            &path,
-            first.clone(),
-            "hintstitch_session=other",
-            "app.test"
-        )
-        .await
-        .0,
+        request(&app, &path, first.clone(), "other", "app.test")
+            .await
+            .0,
         404
     );
-    let run = |body| request(&app, &path, body, "hintstitch_session=owner", "app.test");
+    let run = |body| request(&app, &path, body, "owner", "app.test");
     let initial = run(first.clone()).await;
     assert_eq!(initial.0, 200);
     assert_eq!(run(first).await.2, initial.2);
@@ -703,31 +707,27 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
         run(Some(json!({"turn":1,"body":"Another reply"}))).await.0,
         409
     );
+    worker.abort();
+    let _ = worker.await;
+    assert_eq!(
+        run(Some(json!({"turn":2,"body":"One last detail"})))
+            .await
+            .0,
+        503
+    );
     let handoff = format!("/feedback/v1/projects/a/feedback/{report}/handoff");
     let note = Some(json!({"turn":2,"body":"One last detail"}));
     assert_eq!(
-        request(
-            &app,
-            &handoff,
-            note.clone(),
-            "hintstitch_session=other",
-            "app.test"
-        )
-        .await
-        .0,
+        request(&app, &handoff, note.clone(), "other", "app.test")
+            .await
+            .0,
         404
     );
     for _ in 0..2 {
         assert_eq!(
-            request(
-                &app,
-                &handoff,
-                note.clone(),
-                "hintstitch_session=owner",
-                "app.test"
-            )
-            .await
-            .0,
+            request(&app, &handoff, note.clone(), "owner", "app.test")
+                .await
+                .0,
             204
         );
     }
@@ -746,42 +746,63 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let input = &requests[0]["messages"][1];
-    assert_eq!(input["images"][0], "cG5n");
-    assert!(input["content"].as_str().unwrap().contains("Missing"));
+    assert_eq!(
+        input["content"][1]["image_url"]["url"],
+        "data:image/png;base64,cG5n"
+    );
     assert!(
-        input["content"]
+        input["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Missing")
+    );
+    assert!(
+        input["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("Unexpected checkout")
     );
+    assert!(
+        !input["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("internal-period")
+    );
     assert_eq!(requests[1]["messages"][2]["role"], "assistant");
     assert_eq!(requests[1]["messages"][3]["content"], "Apply the discount");
-    worker.abort();
 }
 
 mod plugin;
 
 #[tokio::test]
-async fn managed_upstream_checks_proxy_credential_and_browser_origin() {
+async fn visitor_preflight_allows_only_the_registered_app() {
     let dir = tempdir().unwrap();
-    let mut store = open(&dir.path().join("proxy.db")).await;
-    Arc::get_mut(&mut store).unwrap().proxy_key =
-        Some(store.secrets.verifier("customer-proxy", "proxy-key"));
-    let app = router(store);
-    for (key, origin, expected) in [
-        ("wrong", "https://app.test", StatusCode::FORBIDDEN),
-        ("proxy-key", "https://other.test", StatusCode::FORBIDDEN),
-        ("proxy-key", "https://app.test", StatusCode::ACCEPTED),
+    let app = router(open(&dir.path().join("db")).await);
+    for (origin, expected) in [
+        ("https://app.test", 204),
+        ("https://other.test", 403),
+        ("null", 403),
     ] {
-        let req = Request::post("/feedback/v1/projects/a/challenges")
-            .header("host", "team.run.app")
-            .header("x-hintstitch-host", "app.test")
-            .header("x-hintstitch-key", key)
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri("/feedback/v1/projects/a/sessions")
+            .header("host", "team.localhost")
             .header("origin", origin)
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"email":"tester@example.org"}"#))
+            .header("access-control-request-method", "GET")
+            .header("access-control-request-headers", "authorization")
+            .body(Body::empty())
             .unwrap();
-        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == 204 {
+            assert_eq!(response.headers()["access-control-allow-origin"], origin);
+        } else {
+            assert!(
+                !response
+                    .headers()
+                    .contains_key("access-control-allow-origin")
+            );
+        }
     }
 }
 
@@ -866,4 +887,86 @@ async fn aggregate_challenge_and_submission_budgets_preserve_replays() {
         store.submit(submit("submission-0")).await.unwrap(),
         SubmitResult::Accepted(_)
     ));
+}
+
+#[tokio::test]
+async fn app_identity_authenticates_only_the_scoped_visitor() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as b64};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let dir = tempdir().unwrap();
+    let store = open(&dir.path().join("identity.db")).await;
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
+    sqlx::query("UPDATE projects SET identity_public_key=$1")
+        .bind(b64.encode(signer.public_key().as_ref()))
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let app = router(store.clone());
+    let now = crate::store::now();
+    let audience = "https://team.localhost/feedback/v1/projects/a";
+    let sign = |iss: &str, aud: &str, iat: i64, exp: i64| {
+        let header = b64.encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
+        let body = b64.encode(
+            json!({"iss":iss,"aud":aud,"iat":iat,"exp":exp,"sub":"known@EXAMPLE.ORG"}).to_string(),
+        );
+        let input = format!("{header}.{body}");
+        format!(
+            "{input}.{}",
+            b64.encode(signer.sign(input.as_bytes()).as_ref())
+        )
+    };
+    let issuer = "https://app.test";
+    let token = sign(issuer, audience, now, now + 120);
+    let sessions = "/feedback/v1/projects/a/sessions";
+    assert_eq!(
+        request(&app, sessions, None, &token, "app.test").await.0,
+        204
+    );
+    assert_eq!(
+        request(
+            &app,
+            "/feedback/v1/projects/b/sessions",
+            None,
+            &token,
+            "other.test"
+        )
+        .await
+        .0,
+        401
+    );
+    for invalid in [
+        sign(issuer, audience, now - 10, now - 1),
+        sign(issuer, audience, now, now + 301),
+        sign(issuer, audience, now + 60, now + 90),
+        sign("https://other.test", audience, now, now + 60),
+        sign(issuer, "https://elsewhere.test", now, now + 60),
+        format!("{token}invalid"),
+    ] {
+        assert_eq!(
+            request(&app, sessions, None, &invalid, "app.test").await.0,
+            401
+        );
+    }
+    let (status, _, _) = request(
+        &app,
+        "/feedback/v1/projects/a/feedback",
+        Some(json!({"comment":"Known app user"})),
+        &token,
+        "app.test",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let email: String = sqlx::query_scalar("SELECT email FROM reports WHERE project='a'")
+        .fetch_one(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(email, "known@example.org");
+    sqlx::query("UPDATE projects SET identity_public_key=NULL")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&app, sessions, None, &token, "app.test").await.0,
+        401
+    );
 }

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Hintstitch Server visitor API
-  version: 0.2.0
-  description: Email verification and text feedback. Requests use the configured project host. POST requests also require its HTTPS Origin header. Errors carry a JSON error code.
+  version: 0.1.0
+  description: Project-signed visitor identity, email verification and feedback. The visitor API is hosted on Hintstitch Server. Browser requests use CORS with the exact registered application origin and omit cookies. Errors carry a JSON error code.
 servers:
   - url: /feedback/v1
 paths:
@@ -11,6 +11,7 @@ paths:
       - $ref: '#/components/parameters/ProjectId'
       - {in: path, name: report, required: true, schema: {type: string}}
     post:
+      security: [{visitor: []}]
       operationId: finalizeFeedback
       description: Finalize the verified visitor’s report for team review and close its AI conversation. Human replies remain available.
       requestBody:
@@ -32,8 +33,9 @@ paths:
       - $ref: '#/components/parameters/ProjectId'
       - {in: path, name: report, required: true, schema: {type: string}}
     post:
+      security: [{visitor: []}]
       operationId: replyToAssistant
-      description: Requires the verified report owner's visitor cookie and project origin. Turn zero starts the AI review.
+      description: Requires the verified report owner's bearer token and project origin. Turn zero starts the AI review.
       requestBody:
         required: true
         content:
@@ -82,7 +84,7 @@ paths:
                 email: {type: string, format: email}
       responses:
         '403':
-          description: Project host or Origin mismatch.
+          description: Server host or application origin mismatch.
         '404':
           description: Unknown project.
         '202':
@@ -113,15 +115,21 @@ paths:
                 code: {type: string, pattern: '^[0-9]{6}$'}
       responses:
         '403':
-          description: Project host or Origin mismatch.
+          description: Server host or application origin mismatch.
         '404':
           description: Unknown project.
-        '204':
-          description: The challenge was consumed and a visitor session established.
+        '200':
+          description: The challenge was consumed and an eight-hour visitor session established.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken]
+                properties:
+                  accessToken: {type: string}
           headers:
-            Set-Cookie:
-              description: Secure HttpOnly cookie scoped to the same-origin integration.
-              schema: {type: string}
+            Hintstitch-AI-Enabled:
+              schema: {type: boolean}
         '401':
           description: Code invalid or expired.
         '429':
@@ -132,11 +140,14 @@ paths:
         - visitor: []
       responses:
         '403':
-          description: Project host or Origin mismatch.
+          description: Server host or application origin mismatch.
         '404':
           description: Unknown project.
         '204':
           description: This visitor session is valid for this project.
+          headers:
+            Hintstitch-AI-Enabled:
+              schema: {type: boolean}
         '401':
           description: Email verification required.
   /projects/{projectId}/feedback:
@@ -161,7 +172,7 @@ paths:
               required: [comment]
               properties:
                 comment: {type: string, description: May be empty when a screenshot or element annotation is included.}
-                context: {type: string, description: "JSON-encoded viewport width and height in CSS pixels and up to 64 elements with tag, note and viewport bounds [left, top, width, height]."}
+                context: {type: string, description: "JSON-encoded viewport width and height in CSS pixels, optional app (an application-supplied JSON object), and up to 64 elements with tag, note and viewport bounds [left, top, width, height]."}
                 path: {type: string, maxLength: 2048, description: URL pathname without query or fragment.}
                 screenshot: {type: string, format: binary, description: Static PNG up to 4 MiB and four million pixels.}
           application/json:
@@ -172,7 +183,7 @@ paths:
                 comment: {type: string, minLength: 1, description: Nonblank text up to 16384 UTF-8 bytes.}
       responses:
         '403':
-          description: Project host or Origin mismatch.
+          description: Server host or application origin mismatch.
         '404':
           description: Unknown project.
         '201':
@@ -184,6 +195,7 @@ paths:
                 required: [feedbackId]
                 properties:
                   feedbackId: {type: string}
+                  finalized: {type: boolean, description: True once the report has been handed to the team.}
         '401':
           description: Email verification required.
         '409':
@@ -197,6 +209,6 @@ components:
       schema: {type: string}
   securitySchemes:
     visitor:
-      type: apiKey
-      in: cookie
-      name: hintstitch_session
+      type: http
+      scheme: bearer
+      description: An email-verified session token or a short-lived EdDSA visitor JWT signed by the registered project.

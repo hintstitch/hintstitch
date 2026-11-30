@@ -1,31 +1,3 @@
-https://team.localhost {
-    tls internal
-    header /oauth/authorize {
-        Content-Security-Policy "frame-ancestors 'none'"
-        Referrer-Policy no-referrer
-        Cache-Control no-store
-    }
-    @teamApi path /team/api/* /mcp /oauth/token /oauth/register /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource/mcp
-    handle @teamApi {
-        reverse_proxy server:8080
-    }
-    handle {
-        root * /srv/team
-        try_files {path} /index.html
-        file_server
-    }
-}
-https://app.localhost {
-    tls internal
-    handle /feedback/* {
-        reverse_proxy server:8080 {
-            header_up -Authorization
-            header_up -Proxy-Authorization
-            header_up Cookie "hintstitch_session={http.request.cookie.hintstitch_session}; hintstitch_report={http.request.cookie.hintstitch_report}"
-        }
-    }
-    handle {
-        root * /srv/demo
-        file_server
-    }
+{$TEAM_DOMAIN} {
+    reverse_proxy server:8080
 }

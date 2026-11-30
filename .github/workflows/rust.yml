@@ -26,13 +26,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hintstitch/hintstitch-sdk
-          ref: ${{ vars.HINTSTITCH_SDK_REF || 'ab0c848c334678578a9f9cdab3c0d6e1c56a2965' }}
+          ref: ${{ vars.HINTSTITCH_SDK_REF || 'ae4a8b1bd6f6286fb5d7e1bcfd78f98122a713d3' }}
           token: ${{ secrets.HINTSTITCH_SDK_READ_TOKEN || github.token }}
           path: hintstitch-sdk
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: docker compose up -d --build server mailpit web && docker compose exec -T server start bootstrap-admin admin@example.org
+      - run: npm ci
+        working-directory: hintstitch-sdk
+      - run: docker compose up -d --build && docker compose exec -T server start bootstrap-admin admin@example.org
         working-directory: hintstitch
       - run: npm ci && npx playwright install --with-deps chromium && npm run e2e
         working-directory: hintstitch/apps/dashboard
