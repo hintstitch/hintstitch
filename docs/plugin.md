@@ -1,13 +1,13 @@
 # Read Hintstitch reports in ChatGPT, Codex and Claude Code
 
-The MCP endpoint is the team dashboard origin followed by `/mcp`. Use the HTTPS team origin configured on the server. The local Compose example uses `https://team.localhost:8443`. Rebuild both the server and web images after upgrading an existing installation.
+The MCP endpoint is the HTTPS origin of Hintstitch Server followed by `/mcp`. Use the HTTPS team origin configured on the server. The local Compose example uses `https://team.localhost:8443`. Rebuild both the server and web images after upgrading an existing installation.
 
 A team member signs in with their usual email code and approves read access. The plugin can list finalized reports, read their comments and conversation, and retrieve the attached annotated PNG. Finishing the widget handoff makes a report eligible. Permissions follow current team memberships on every read. Administrators see all projects. The access token lasts one hour. Reconnect when it expires.
 
 ## ChatGPT
 
 1. Set `HINTSTITCH_CHATGPT_CLIENT_SECRET` to a random secret in the deployment environment (for example, generate one with `openssl rand -hex 32`). Recreate the server with that environment. Keep this value with the operator.
-2. Use a team HTTPS URL reachable from ChatGPT. On the ChatGPT Plugins page add a custom MCP server, enter the team URL ending in `/mcp`, and choose OAuth with client ID `hintstitch-chatgpt` and the same client secret. The scope is `reports:read`. If ChatGPT displays a per-connector redirect under `https://chatgpt.com/connector/oauth/`, set `HINTSTITCH_CHATGPT_REDIRECT_URI` to that exact URL and recreate the server. The stable ChatGPT callback works out of the box.
+2. Use a team HTTPS URL reachable from ChatGPT. On the ChatGPT Plugins page add a custom MCP server, enter the Hintstitch Server URL ending in `/mcp`, and choose OAuth with client ID `hintstitch-chatgpt` and the same client secret. The scope is `reports:read`. If ChatGPT displays a per-connector redirect under `https://chatgpt.com/connector/oauth/`, set `HINTSTITCH_CHATGPT_REDIRECT_URI` to that exact URL and recreate the server. The stable ChatGPT callback works out of the box.
 3. Create the plugin, connect with your team account and approve access. Ask “List my finalized Hintstitch reports and show the screenshot for the newest one.”
 
 See [Connect a private MCP server to ChatGPT](https://developers.openai.com/plugins/deploy/connect-chatgpt).
@@ -32,7 +32,7 @@ python3 integrations/package-plugin.py https://team.localhost:8443 ~/.local/shar
 claude --plugin-dir ~/.local/share/hintstitch/plugins/claude-code
 ```
 
-For the local demo, trust the Caddy CA in the browser and set `NODE_EXTRA_CA_CERTS=/tmp/hintstitch-local-ca.crt` when starting Claude Code if the CLI needs the exported CA. In Claude Code open `/mcp`, select the Hintstitch server and authenticate with your team email. Approve read access, then ask for the latest finalized report and its screenshot.
+For the local demo, trust the Caddy CA in the browser and set `NODE_EXTRA_CA_CERTS=/tmp/hintstitch-local-ca.crt` when starting Claude Code if the CLI needs the exported CA. In Claude Code open `/mcp`, select Hintstitch Server and authenticate with your team email. Approve read access, then ask for the latest finalized report and its screenshot.
 
 For a persistent installation use `claude plugin marketplace add ~/.local/share/hintstitch/plugins` followed by `claude plugin install hintstitch@hintstitch-team`. The generated `hintstitch-claude-code.zip` contains the standalone plugin directory contents. [Claude Code MCP authentication](https://code.claude.com/docs/en/mcp)
 
