@@ -333,11 +333,16 @@ test("verified visitor and invited teammate complete a private conversation", as
     ignoreHTTPSErrors: true,
     viewport: { width: 390, height: 780 },
   });
+  const emailed = new URL(followup);
+  expect(emailed.pathname).toBe("/feedback/open");
+  expect(emailed.hash).toMatch(/^#[A-Za-z0-9_-]{43}$/);
   await reader.goto(followup);
   await expect(
     reader.getByRole("listitem").filter({ hasText: "Check this heading." }),
   ).toBeVisible();
   await expect(reader.getByText("Which browser did you use?")).toBeVisible();
+  expect(new URL(reader.url()).hash).toBe("");
+  expect(reader.url()).not.toContain(emailed.hash.slice(1));
   await reader.getByLabel("Your reply").fill("Mobile Safari.");
   await reader.getByRole("button", { name: "Send reply" }).click();
   await expect(reader.getByText("Mobile Safari.")).toBeVisible();
