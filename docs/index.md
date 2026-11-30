@@ -1,14 +1,14 @@
 ---
 layout: default
-title: Hintstitch
+title: Hintstitch Server and Hintstitch SDK
 ---
 
-# Hintstitch
+# Hintstitch Server and Hintstitch SDK
 
-Collect annotated feedback inside a React application. Visitors can discuss their report with an AI assistant and hand the finalized issue to your team.
+Embed the Hintstitch SDK in your React application, then open Hintstitch Server to manage projects and review feedback in the inbox. Visitors can discuss their report with an AI assistant and hand the finalized issue to your team.
 
 - [Add the feedback button to a React / TypeScript app](react.md)
-- [Deploy the backend and team dashboard on Cloud Run](cloud-run.md)
+- [Deploy Hintstitch Server on Cloud Run](cloud-run.md)
 - [Try the full workflow locally with Docker and Mailpit](deployment.md)
 - [Read finalized reports in ChatGPT, Codex or Claude Code](plugin.md)
 

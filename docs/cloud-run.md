@@ -1,8 +1,8 @@
-# Run Hintstitch on Google Cloud Run
+# Run Hintstitch Server on Google Cloud Run
 
-This deployment runs the Rust API, mail worker, MCP server and team dashboard in one container. Cloud SQL for PostgreSQL stores reports, images, conversations and sessions. Secret Manager holds credentials and the stable encryption key. The pilot uses one always-on instance so queued email can be sent between requests. Cloud Run, Cloud SQL, builds and image storage incur charges.
+Hintstitch Server runs its web interface, Rust API, mail worker and MCP endpoint in one container. Cloud SQL for PostgreSQL stores reports, images, conversations and sessions. Secret Manager holds credentials and the stable encryption key. The pilot uses one always-on instance so queued email can be sent between requests. Cloud Run, Cloud SQL, builds and image storage incur charges.
 
-You need a Google Cloud project with billing, the gcloud CLI, Bash, Python 3 and an SMTP relay supporting STARTTLS. The deploying identity needs permission to build and deploy containers, administer the new database and secrets, and act as the runtime service account. Run the commands in Bash from the [server repository](https://github.com/hintstitch/hintstitch). Choose new resource names on first install.
+You need a Google Cloud project with billing, the gcloud CLI, Bash, Python 3 and an SMTP relay supporting STARTTLS. The deploying identity needs permission to build and deploy containers, administer the new database and secrets, and act as the runtime service account. Run the commands in Bash from the [Hintstitch Server repository](https://github.com/hintstitch/hintstitch). Choose new resource names on first install.
 
 ## 1. Set your deployment values
 
@@ -50,9 +50,9 @@ gcloud builds submit . --config=deploy/cloudbuild.yaml --substitutions="_IMAGE=$
 PUBLIC_ACCESS=1 ./scripts/deploy-cloud-run
 ```
 
-The build uses the pinned SDK release and the dashboard lockfile. The build account needs Artifact Registry Writer on the image repository. The deployment helper attaches the Cloud SQL Unix socket, references Secret Manager and bootstraps the administrator and initial project. It prints the canonical HTTPS address. Open that address and request your email code. Each operation in the dashboard and plugin checks the team account.
+The build uses the pinned SDK release and the lockfile for its web interface. The build account needs Artifact Registry Writer on the image repository. The deployment helper attaches the Cloud SQL Unix socket, references Secret Manager and bootstraps the administrator and initial project. It prints the canonical HTTPS address. Open that address and request your email code. Each operation in the Hintstitch Server web interface and plugin checks the team account.
 
-`PUBLIC_ACCESS=1` makes the HTTP endpoint reachable by your browser, customer proxy and MCP clients. Hintstitch handles application authentication. Omit this setting for a private service protected by Cloud Run IAM. If using a custom dashboard domain, map that domain to the service and export its canonical HTTPS origin as `HINTSTITCH_TEAM_ORIGIN` before deploying.
+`PUBLIC_ACCESS=1` makes the HTTP endpoint reachable by your browser, customer proxy and MCP clients. Hintstitch handles application authentication. Omit this setting for a private service protected by Cloud Run IAM. If using a custom domain for Hintstitch Server, map that domain to the service and export its canonical HTTPS origin as `HINTSTITCH_TEAM_ORIGIN` before deploying.
 
 For AI follow-ups, set `HINTSTITCH_OLLAMA_URL` to a vision-capable Ollama service reachable from Cloud Run and `HINTSTITCH_AI_MODEL` to the installed model (default `gemma3:4b`). This deployment does not provision model inference. The widget supports finishing the report when the model is unavailable. To connect assistants to finalized reports, follow the [plugin guide](plugin.md).
 

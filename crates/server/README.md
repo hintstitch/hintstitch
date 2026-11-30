@@ -1,4 +1,4 @@
-# Running Hintstitch
+# Running Hintstitch Server
 
 Use a stable Rust toolchain with Edition 2024 support. Run one server process per database on a persistent local filesystem. The process applies embedded SQLite migrations on startup and serves all configured projects. Back up the database using SQLite's online backup mechanism and retain the master key separately.
 

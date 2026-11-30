@@ -3,7 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 export function Brand() {
   return (
     <div className="brand">
-      <span aria-hidden="true">⌁</span>Hintstitch
+      <span aria-hidden="true">⌁</span>Hintstitch Server
     </div>
   );
 }

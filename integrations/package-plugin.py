@@ -25,7 +25,7 @@ def build_claude(origin, output):
     write_json(output / ".claude-plugin/marketplace.json", {
         "name": "hintstitch-team",
         "owner": {"name": "Hintstitch"},
-        "metadata": {"description": "Hintstitch team feedback integrations."},
+        "metadata": {"description": "Integrations for Hintstitch Server."},
         "plugins": [{"name": "hintstitch", "source": "./claude-code",
                      "description": "Read finalized feedback from your Hintstitch projects."}],
     })
@@ -70,7 +70,7 @@ def build(origin, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("origin", help="HTTPS origin of the Hintstitch team dashboard")
+    parser.add_argument("origin", help="HTTPS origin of Hintstitch Server")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     origin = urlsplit(args.origin)

@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Hintstitch browser API
+  title: Hintstitch Server visitor API
   version: 0.2.0
   description: Email verification and text feedback. Requests use the configured project host. POST requests also require its HTTPS Origin header. Errors carry a JSON error code.
 servers:
