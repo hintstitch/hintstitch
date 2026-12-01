@@ -31,7 +31,7 @@ From your React app:
 npm install @hintstitch/react
 ```
 
-**Release status:** Public npm currently serves the earlier 0.1.0 SDK with the `endpoint` API. The example below uses the current `serverUrl` API. Until that build is available from your registry, use the [local package instructions](docs/react.md#test-an-unpublished-sdk-build).
+Use SDK 0.2.0 with Server 0.2.0. If your registry still serves SDK 0.1.0, install both archives from the [SDK 0.2.0 release](https://github.com/hintstitch/hintstitch-sdk/releases/tag/v0.2.0) or [build them locally](docs/react.md#test-an-unpublished-sdk-build).
 
 Add this component and render `<FeedbackButton />` on a page with a heading:
 

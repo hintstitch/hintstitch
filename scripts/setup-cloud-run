@@ -13,7 +13,7 @@ export SERVICE=${SERVICE:-hintstitch}
 export SECRET_PREFIX=${SECRET_PREFIX:-$SERVICE}
 export INSTANCE_CONNECTION_NAME="$PROJECT:$REGION:$SERVICE"
 export RUNTIME_ACCOUNT="$SERVICE@$PROJECT.iam.gserviceaccount.com"
-export IMAGE=${IMAGE:-$REGION-docker.pkg.dev/$PROJECT/$SERVICE/server:0.1.0}
+export IMAGE=${IMAGE:-$REGION-docker.pkg.dev/$PROJECT/$SERVICE/server:0.2.0}
 
 cloud() { gcloud "$@" --project="$PROJECT" --quiet; }
 umask 077

@@ -17,7 +17,7 @@ def build_claude(origin, output):
     manifest = ".claude-plugin/plugin.json"
     write_json(root / manifest, {
         "name": "hintstitch",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "description": "Read finalized feedback, screenshots and conversations from your Hintstitch projects.",
         "author": {"name": "Hintstitch"},
         "mcpServers": {"hintstitch": {"type": "http", "url": origin + "/mcp"}},
@@ -40,7 +40,7 @@ def build(origin, output):
         manifest = {
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
             "name": "hintstitch",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "description": "Read finalized feedback, screenshots and conversations from your Hintstitch projects.",
         }
         mcp = {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"hintstitch": {

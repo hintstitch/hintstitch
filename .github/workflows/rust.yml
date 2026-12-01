@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hintstitch/hintstitch-sdk
-          ref: ${{ vars.HINTSTITCH_SDK_REF || 'adbc60c0b36809db28cbddc2cf078f92d025f023' }}
+          ref: ${{ vars.HINTSTITCH_SDK_REF || '3a53c1c999c8495061e43301a2dd7bbdc1b2b18f' }}
           token: ${{ secrets.HINTSTITCH_SDK_READ_TOKEN || github.token }}
           path: hintstitch-sdk
       - uses: actions/setup-node@v4
@@ -55,11 +55,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --workspace --features postgres --locked
-      - run: docker build -f deploy/cloud-run.Dockerfile -t hintstitch/cloud-run:0.1.0 .
+      - run: docker build -f deploy/cloud-run.Dockerfile -t hintstitch/cloud-run:0.2.0 .
       - name: Export tested Cloud Run image
-        run: docker save hintstitch/cloud-run:0.1.0 | gzip > hintstitch-cloud-run-0.1.0-linux-amd64.tar.gz
+        run: docker save hintstitch/cloud-run:0.2.0 | gzip > hintstitch-cloud-run-0.2.0-linux-amd64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: cloud-run-linux-amd64
-          path: hintstitch-cloud-run-0.1.0-linux-amd64.tar.gz
+          path: hintstitch-cloud-run-0.2.0-linux-amd64.tar.gz
           retention-days: 3

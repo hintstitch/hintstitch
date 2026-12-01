@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hintstitch Server visitor API
-  version: 0.1.0
+  version: 0.2.0
   description: Project-signed visitor identity, email verification and feedback. The visitor API is hosted on Hintstitch Server. Browser requests use CORS with the exact registered application origin and omit cookies. Errors carry a JSON error code.
 servers:
   - url: /feedback/v1

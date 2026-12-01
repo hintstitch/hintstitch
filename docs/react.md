@@ -10,7 +10,7 @@ In your React app:
 npm install @hintstitch/react
 ```
 
-The adapter installs the browser widget as a dependency. Public npm currently serves the earlier 0.1.0 API. To use this checkout with the example below, see [Test an unpublished SDK build](#test-an-unpublished-sdk-build).
+The adapter installs the browser widget as a dependency. This example uses SDK 0.2.0 with Server 0.2.0. If your registry still serves SDK 0.1.0, use the [SDK release archives](https://github.com/hintstitch/hintstitch-sdk/releases/tag/v0.2.0) or [build them locally](#test-an-unpublished-sdk-build).
 
 ```tsx
 import { useFeedback } from "@hintstitch/react";
@@ -70,5 +70,5 @@ npm pack -w @hintstitch/browser -w @hintstitch/react
 Install both resulting archives in the application (adjust the path to the SDK checkout):
 
 ```sh
-npm install ../hintstitch-sdk/hintstitch-browser-0.1.0.tgz ../hintstitch-sdk/hintstitch-react-0.1.0.tgz
+npm install ../hintstitch-sdk/hintstitch-browser-0.2.0.tgz ../hintstitch-sdk/hintstitch-react-0.2.0.tgz
 ```
