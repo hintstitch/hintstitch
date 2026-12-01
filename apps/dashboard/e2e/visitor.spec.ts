@@ -6,12 +6,13 @@ import {
   type APIRequestContext,
 } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { PNG } from "pngjs";
 
-const team = "http://localhost:8080",
+const team = process.env.HINTSTITCH_TEST_TEAM_URL ?? "http://localhost:8080",
   demo = "http://127.0.0.1:4173",
-  mail = "http://127.0.0.1:8025/api/v1";
+  mail = (process.env.HINTSTITCH_TEST_MAIL_URL ?? "http://127.0.0.1:8025") + "/api/v1";
 async function letter(
   request: APIRequestContext,
   email: string,
@@ -103,6 +104,17 @@ async function signIn(
   }
   await page.getByRole("button", { name: button, exact: true }).click();
 }
+
+function visitorToken(projectId: string, email: string, key: KeyObject) {
+  const iat = Math.floor(Date.now() / 1000);
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const input = [
+    encode({ alg: "EdDSA", typ: "JWT" }),
+    encode({ iss: demo, aud: team + "/feedback/v1/projects/" + projectId, sub: email, iat, exp: iat + 120 }),
+  ].join(".");
+  return input + "." + sign(null, Buffer.from(input), key).toString("base64url");
+}
+
 test("verified visitor and invited teammate complete a private conversation", async ({
   browser,
   page,
@@ -115,13 +127,35 @@ test("verified visitor and invited teammate complete a private conversation", as
     member = "member" + stamp + "@example.org",
     visitor = "visitor" + stamp + "@example.org";
   const admin = process.env.HINTSTITCH_TEST_ADMIN ?? "admin@example.org";
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   await page.goto(team);
   await signIn(page, request, admin, "Sign in");
   await page.getByRole("button", { name: "Projects", exact: true }).click();
-  await page.getByLabel("Project ID").fill("atlas");
+  await expect(page.getByLabel("Project ID", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Project name").fill("Atlas " + stamp);
   await page.getByLabel("App origin").fill(demo);
+  await page.getByLabel("Visitor identity public key (optional)").fill(publicKey.export({ format: "jwk" }).x!);
   await page.getByRole("button", { name: "Save project" }).click();
-  await expect(page.locator(".record")).toContainText(demo);
+  const idField = page.getByLabel("Project ID", { exact: true });
+  await expect(idField).toHaveValue(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const projectId = await idField.inputValue();
+  await expect(idField).not.toBeEditable();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: team });
+  await page.getByRole("button", { name: "Copy project ID" }).click();
+  await expect(page.getByRole("status")).toHaveText("Project ID copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(projectId);
+  const projectName = "Atlas renamed " + stamp;
+  await page.getByLabel("Project name").fill(projectName);
+  await page.getByRole("button", { name: "Save project" }).click();
+  await expect(page.getByRole("option", { name: projectName })).toHaveAttribute("value", projectId);
+  await expect(page.locator("main > header")).toContainText(projectName);
+  const picker = await page.getByRole("combobox", { name: "Current project" }).boundingBox();
+  const sidebar = await page.locator("aside").boundingBox();
+  expect(picker!.x + picker!.width).toBeLessThanOrEqual(sidebar!.x + sidebar!.width);
+  if (process.env.HINTSTITCH_PREVIEW_DIR) {
+    await mkdir(process.env.HINTSTITCH_PREVIEW_DIR, { recursive: true });
+    await page.screenshot({ path: process.env.HINTSTITCH_PREVIEW_DIR + "/projects.png" });
+  }
   await page.getByRole("button", { name: "Members", exact: true }).click();
   await page.getByLabel("Member email").fill(member);
   await page.getByRole("button", { name: "Send invitation" }).click();
@@ -145,7 +179,7 @@ test("verified visitor and invited teammate complete a private conversation", as
   await cdp.send("Network.setCookieControls", {
     enableThirdPartyCookieRestriction: true,
   });
-  await customer.goto(demo + "/?secret=omit#fragment");
+  await customer.goto(demo + "/?projectId=" + projectId + "&secret=omit#fragment");
   await customer.evaluate(() => scrollTo(0, 100));
   await expect(customer.locator("[data-hintstitch-widget]")).toHaveCount(1);
   await customer.getByRole("button", { name: "Feedback", exact: true }).focus();
@@ -422,6 +456,38 @@ test("verified visitor and invited teammate complete a private conversation", as
   await teamContext.close();
   await customer.close();
   await reader.close();
+
+  for (const [sdk, signed] of [["browser", false], ["browser", true], ["react", true]] as const) {
+    const sdkPage = await browser.newPage();
+    try {
+      const email = `sdk-${sdk}-${signed ? "signed" : "email"}-${stamp}@example.org`;
+      if (signed) {
+        await sdkPage.addInitScript((visitor) => {
+          Object.assign(window, { hintstitchTestVisitor: visitor });
+        }, { email, token: visitorToken(projectId, email, privateKey) });
+      }
+      await sdkPage.goto(`${demo}/?sdk=${sdk}&projectId=${projectId}`);
+      await sdkPage.getByRole("button", { name: "Feedback", exact: true }).click();
+      if (!signed) await signIn(sdkPage, request, email, "Verify code");
+      await expect(sdkPage.getByRole("toolbar", { name: "Feedback tools" })).toBeVisible();
+      await sdkPage.getByRole("button", { name: reviewLabel, exact: true }).click();
+      const note = `SDK ${sdk} ${signed ? "signed" : "email"} ${stamp}`;
+      await sdkPage.getByRole("textbox", { name: "General comment", exact: true }).fill(note);
+      const accepted = sdkPage.waitForResponse((response) =>
+        response.url() === `${team}/feedback/v1/projects/${projectId}/feedback` &&
+        response.request().method() === "POST",
+      );
+      await sdkPage.getByRole("button", { name: liveAI ? "Send & chat with AI" : "Send to team", exact: true }).click();
+      const receipt = await accepted;
+      expect(receipt.status()).toBe(201);
+      const { feedbackId } = await receipt.json();
+      const report = await page.request.get(`${team}/team/api/projects/${projectId}/reports/${feedbackId}`);
+      expect(report.status()).toBe(200);
+      expect((await report.json()).report).toMatchObject({ email, comment: note });
+    } finally {
+      await sdkPage.close();
+    }
+  }
 });
 
 test("expired visitor session preserves the frozen draft across verification", async ({
@@ -430,7 +496,7 @@ test("expired visitor session preserves the frozen draft across verification", a
   let aiCalls = 0;
   let handoffCalls = 0;
   const submissions: { key: string; comment: string; path: string }[] = [];
-  await page.route("**/feedback/v1/projects/atlas/**", async (route) => {
+  await page.route("**/feedback/v1/projects/*/**", async (route) => {
     const request = route.request();
     if (request.url().endsWith("/feedback")) {
       const data = await new Response(
@@ -576,7 +642,7 @@ test("toolbar replaces its launcher and grows left from the same corner", async 
   page,
 }) => {
   await page.setViewportSize({ width: 788, height: 854 });
-  await page.route("**/projects/atlas/sessions", (route) =>
+  await page.route("**/projects/*/sessions", (route) =>
     route.fulfill({ status: 204 }),
   );
   await page.goto(demo);
@@ -622,7 +688,7 @@ test("selecting a live control pins it without activating it", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 780 });
-  await page.route("**/projects/atlas/sessions", (route) =>
+  await page.route("**/projects/*/sessions", (route) =>
     route.fulfill({ status: 204 }),
   );
   await page.goto(demo);
@@ -683,10 +749,10 @@ test("selecting a live control pins it without activating it", async ({
 test("streaming follows the latest text and preserves a visitor's reading position", async ({
   page,
 }) => {
-  await page.route("**/projects/atlas/sessions", (route) =>
+  await page.route("**/projects/*/sessions", (route) =>
     route.fulfill({ status: 204 }),
   );
-  await page.route("**/projects/atlas/feedback", (route) =>
+  await page.route("**/projects/*/feedback", (route) =>
     route.fulfill({ status: 201, json: { feedbackId: "scroll-test" } }),
   );
   await page.goto(demo);
@@ -784,10 +850,10 @@ test("streaming follows the latest text and preserves a visitor's reading positi
 });
 
 test("a direct submission stays a handoff if AI is enabled after preview", async ({ page }) => {
-  await page.route("**/projects/atlas/sessions", (route) =>
+  await page.route("**/projects/*/sessions", (route) =>
     route.fulfill({ status: 204, headers: { "Hintstitch-AI-Enabled": "false", "Access-Control-Expose-Headers": "Hintstitch-AI-Enabled" } }),
   );
-  await page.route("**/projects/atlas/feedback", (route) =>
+  await page.route("**/projects/*/feedback", (route) =>
     route.fulfill({ status: 201, json: { feedbackId: "direct", finalized: false } }),
   );
   const actions: string[] = [];

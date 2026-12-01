@@ -10,7 +10,7 @@ The Hintstitch SDK adds the feedback button to your app. Hintstitch Server is th
 
 ## Quickstart: from a React app to a fix
 
-You'll need Docker Compose, a running React app you can edit, and either Codex or Claude Code. The example uses project ID `pilot` and an app running at `http://localhost:5173`.
+You'll need Docker Compose, a running React app you can edit, and either Codex or Claude Code. The example uses a project named `Pilot` and an app running at `http://localhost:5173`.
 
 ### 1. Start the server
 
@@ -21,19 +21,19 @@ docker compose up -d --build
 docker compose exec server start bootstrap-admin admin@example.org
 ```
 
-Open the [dashboard](http://localhost:8080), sign in as `admin@example.org`, and get the code from [Mailpit](http://localhost:8025). In **Projects**, enter `pilot` as the project ID and your React app’s exact origin as **App origin**. Include the port and use the same hostname you open in your browser. Choose **Save project**.
+Open the [dashboard](http://localhost:8080), sign in as `admin@example.org`, and get the code from [Mailpit](http://localhost:8025). In **Projects**, enter `Pilot` as the project name and your React app’s exact origin as **App origin**. Include the port and use the same hostname you open in your browser. Choose **Save project**, then **Copy project ID**.
 
 ### 2. Add the feedback button
 
 From your React app:
 
 ```sh
-npm install @hintstitch/react
+npm install @hintstitch/react@0.2.0
 ```
 
-Use SDK 0.2.0 with Server 0.2.0. If your registry still serves SDK 0.1.0, install both archives from the [SDK 0.2.0 release](https://github.com/hintstitch/hintstitch-sdk/releases/tag/v0.2.0) or [build them locally](docs/react.md#test-an-unpublished-sdk-build).
+Use SDK 0.2.0 or a compatible later release. The UUID is the value of `projectId`.
 
-Add this component and render `<FeedbackButton />` on a page with a heading:
+Replace the sample UUID with the project ID you copied. Render `<FeedbackButton />` on a page with a heading:
 
 ```tsx
 "use client";
@@ -42,7 +42,7 @@ import { useFeedback } from "@hintstitch/react";
 
 export function FeedbackButton() {
   const { open } = useFeedback({
-    projectId: "pilot",
+    projectId: "5ad50d49-c2f1-46f8-b1ec-7319563956a0",
     serverUrl: "http://localhost:8080",
   });
 
@@ -76,7 +76,7 @@ Then, from your React app’s repository, run `claude --plugin-dir ~/.local/shar
 
 In either client, ask:
 
-> Read the latest Hintstitch report for project pilot. Inspect its annotated screenshot, update the heading as requested, and verify the change.
+> Read the latest Hintstitch report for the Pilot project. Inspect its annotated screenshot, update the heading as requested, and verify the change.
 
 Reopen the page to see **Hello, Hintstitch.**
 

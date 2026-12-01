@@ -11,6 +11,7 @@ use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
 use lettre::Address;
 use serde::Deserialize;
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::store::{Store, Verification};
 
@@ -105,7 +106,10 @@ pub(crate) fn check_origin(
     }
 }
 #[derive(Clone)]
-pub(crate) struct AppOrigin(pub String);
+pub(crate) struct VisitorProject {
+    pub id: Uuid,
+    origin: String,
+}
 
 async fn visitor_cors(
     State(store): App,
@@ -113,8 +117,13 @@ async fn visitor_cors(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Result<Response, Error> {
+    let raw = &params["project"];
+    let id = Uuid::parse_str(raw)
+        .ok()
+        .filter(|id| id.to_string() == *raw)
+        .ok_or(MISSING)?;
     let origin: String = sqlx::query_scalar("SELECT origin FROM projects WHERE id=$1")
-        .bind(&params["project"])
+        .bind(id)
         .fetch_optional(&store.db)
         .await
         .map_err(internal)?
@@ -139,7 +148,7 @@ async fn visitor_cors(
         )
             .into_response()
     } else {
-        req.extensions_mut().insert(AppOrigin(origin));
+        req.extensions_mut().insert(VisitorProject { id, origin });
         next.run(req).await
     };
     response
@@ -160,8 +169,7 @@ async fn visitor_cors(
 }
 pub(crate) async fn visitor(
     store: &Store,
-    project: &str,
-    origin: &str,
+    project: &VisitorProject,
     headers: &HeaderMap,
 ) -> Result<Visitor, Error> {
     let session = headers
@@ -173,31 +181,35 @@ pub(crate) async fn visitor(
         let key: Option<String> = sqlx::query_scalar(
             "SELECT identity_public_key FROM projects WHERE id=$1 AND origin=$2",
         )
-        .bind(project)
-        .bind(origin)
+        .bind(project.id)
+        .bind(&project.origin)
         .fetch_optional(&store.db)
         .await
         .map_err(internal)?
         .flatten();
-        let audience = format!("{}/feedback/v1/projects/{project}", store.team_origin);
+        let audience = format!("{}/feedback/v1/projects/{}", store.team_origin, project.id);
         let email = crate::identity::verify(
             session,
             &key.ok_or(UNAUTHORIZED)?,
-            origin,
+            &project.origin,
             &audience,
             crate::store::now(),
         )
         .ok_or(UNAUTHORIZED)?;
         return Ok(Visitor {
-            project: project.to_owned(),
+            project: project.id,
             email,
         });
     }
-    store
-        .visitor(project, origin, session)
+    let email = store
+        .session_email(Some(project.id), &project.origin, session)
         .await
         .map_err(internal)?
-        .ok_or(UNAUTHORIZED)
+        .ok_or(UNAUTHORIZED)?;
+    Ok(Visitor {
+        project: project.id,
+        email,
+    })
 }
 
 #[derive(Deserialize)]
@@ -206,8 +218,7 @@ struct Challenge {
 }
 async fn challenge(
     State(store): App,
-    Path(project): Path<String>,
-    Extension(AppOrigin(origin)): Extension<AppOrigin>,
+    Extension(project): Extension<VisitorProject>,
     body: Body<Challenge>,
 ) -> Result<Response, Error> {
     let body = unpack(body)?;
@@ -218,7 +229,7 @@ async fn challenge(
         address.domain().to_ascii_lowercase()
     );
     let id = store
-        .challenge(&project, &origin, &email)
+        .challenge(Some(project.id), &project.origin, &email)
         .await
         .map_err(internal)?
         .ok_or(LIMITED)?;
@@ -233,13 +244,17 @@ struct Verify {
 }
 async fn verify(
     State(store): App,
-    Path(project): Path<String>,
-    Extension(AppOrigin(origin)): Extension<AppOrigin>,
+    Extension(project): Extension<VisitorProject>,
     body: Body<Verify>,
 ) -> Result<Response, Error> {
     let body = unpack(body)?;
     match store
-        .verify(&project, &origin, &body.challenge_id, &body.code)
+        .verify(
+            Some(project.id),
+            &project.origin,
+            &body.challenge_id,
+            &body.code,
+        )
         .await
         .map_err(internal)?
     {
@@ -264,11 +279,10 @@ fn capability(store: &Store) -> (header::HeaderName, &'static str) {
 }
 async fn session(
     State(store): App,
-    Path(project): Path<String>,
-    Extension(AppOrigin(origin)): Extension<AppOrigin>,
+    Extension(project): Extension<VisitorProject>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    visitor(&store, &project, &origin, &headers).await?;
+    visitor(&store, &project, &headers).await?;
     Ok((
         StatusCode::NO_CONTENT,
         [(header::CACHE_CONTROL, "no-store"), capability(&store)],
@@ -281,12 +295,11 @@ pub(crate) struct Feedback {
 }
 async fn submit(
     State(store): App,
-    Path(project): Path<String>,
-    Extension(AppOrigin(origin)): Extension<AppOrigin>,
+    Extension(project): Extension<VisitorProject>,
     headers: HeaderMap,
     req: axum::extract::Request,
 ) -> Result<Response, Error> {
-    let visitor = visitor(&store, &project, &origin, &headers).await?;
+    let visitor = visitor(&store, &project, &headers).await?;
     let key = headers
         .get("idempotency-key")
         .and_then(|h| h.to_str().ok())

@@ -1,6 +1,7 @@
 //! Project-scoped submission contract shared by the service and its storage adapter.
 
 use std::future::Future;
+use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum InvalidSubmission {
@@ -12,7 +13,7 @@ pub enum InvalidSubmission {
 
 /// The server obtains this identity exclusively from a verified session.
 pub struct Visitor {
-    pub project: String,
+    pub project: Uuid,
     pub email: String,
 }
 
@@ -100,7 +101,7 @@ mod tests {
     #[test]
     fn validates_submission_without_changing_the_visitors_text() {
         let visitor = Visitor {
-            project: "demo".into(),
+            project: Uuid::nil(),
             email: "a@example.org".into(),
         };
         for key in ["", "two words", "line\nbreak", &"k".repeat(257)] {

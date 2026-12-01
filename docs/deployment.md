@@ -9,21 +9,21 @@ docker compose up -d --build
 docker compose exec server start bootstrap-admin admin@example.org
 ```
 
-Open [Hintstitch Server](http://localhost:8080) and sign in with the bootstrap address. Retrieve the code from [Mailpit](http://localhost:8025). The server serves the dashboard, API, private report links and MCP endpoint on port 8080. Both published ports bind to loopback. The SQLite database and server master key persist in the reports volume.
+Open [Hintstitch Server](http://localhost:8080) and sign in with the bootstrap address. Retrieve the code from [Mailpit](http://localhost:8025). The server serves the dashboard, API, private report links and MCP endpoint on port 8080. Both published ports bind to loopback. The SQLite database and server master key persist in the reports volume. The UUID schema requires a fresh database.
 
-In **Projects**, register the exact origin of your own app. Configure the SDK with that project ID and `serverUrl: "http://localhost:8080"`. In **Members**, invite any teammates who should receive access. [React integration](react.md)
+In **Projects**, register the exact origin of your own app and copy its UUID. Configure the SDK with that UUID and `serverUrl: "http://localhost:8080"`. In **Members**, invite any teammates who should receive access. [React integration](react.md)
 
 ### Try the optional demo
 
-From a matching SDK checkout, build and serve the demo app on its own origin:
+Place the SDK checkout at `../hintstitch-sdk` and run `npm ci` there. From the server checkout, start the demo with the published SDK 0.2.0 packages:
 
 ```sh
+cd apps/dashboard
 npm ci
-VITE_HINTSTITCH_SERVER_URL=http://localhost:8080 npm run build
-npm exec -w board -- vite preview --host 127.0.0.1 --port 4173 --strictPort
+npm exec -- vite --config e2e/board.vite.mjs --host 127.0.0.1 --port 4173 --strictPort
 ```
 
-Register project `atlas` with origin `http://127.0.0.1:4173`. Open the [demo app](http://127.0.0.1:4173), choose **Feedback**, verify your email and select the greeting. Ask to change “Hello, world.” to “Hello, Hintstitch.” Submit the report and open it in the team inbox. To follow it into development, [connect the plugin](plugin.md) and ask Codex or Claude Code to read the report and update the greeting in the SDK checkout.
+Create a project named **Atlas** with origin `http://127.0.0.1:4173` and copy its UUID. Open the demo at `http://127.0.0.1:4173/?projectId=YOUR_PROJECT_UUID`. Choose **Feedback**, verify your email and select the greeting. Ask to change “Hello, world.” to “Hello, Hintstitch.” Submit the report and open it in the team inbox. To continue in your editor, [connect the plugin](plugin.md) and ask Codex or Claude Code to read the report and update the greeting in the SDK checkout.
 
 ## Optional AI follow-ups
 
@@ -78,7 +78,7 @@ npx playwright install chromium
 npm run e2e
 ```
 
-For browser tests, place the matching SDK checkout at `../hintstitch-sdk` beside the server repository and run `npm ci` in it. Playwright starts the demo on port 4173. Run the tests against a local stack bootstrapped with `admin@example.org`, or specify `HINTSTITCH_TEST_ADMIN`. The test uses project `atlas` and generated visitor/member addresses. The real SMTP relay and public DNS are deployment-specific.
+For browser tests, place the matching SDK checkout at `../hintstitch-sdk` beside the server repository and run `npm ci` in it. Playwright starts the demo on port 4173. Run the tests against a local stack bootstrapped with `admin@example.org`, or specify `HINTSTITCH_TEST_ADMIN`. The test creates a project, uses its assigned UUID and generates visitor and member addresses. The real SMTP relay and public DNS are deployment-specific.
 
 The CI browser job checks out the matching SDK revision alongside the server by default. Set the repository variable `HINTSTITCH_SDK_REF` to the matching SDK revision when testing an unreleased pair. Private SDK repositories also require `HINTSTITCH_SDK_READ_TOKEN` with read access. Set `HINTSTITCH_RESTART_TEST=1` locally to include the Compose restart in the browser test.
 

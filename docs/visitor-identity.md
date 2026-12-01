@@ -24,7 +24,7 @@ Store the private PEM in your backend's secret store. In Hintstitch Server, open
 
 Expose an authenticated endpoint in your application. Read the verified email from your server-side session. Return HTTP 401 when the session has ended. Set `Cache-Control: no-store` on responses.
 
-This example uses Node.js and the `jose` package. Load the signing key once on the server. Set the issuer to the project's registered app origin and the audience to its full Hintstitch visitor API URL.
+This example uses Node.js and the `jose` package. Load the signing key once on the server. Set the issuer to the project's registered app origin and the audience to its full Hintstitch visitor API URL, including the same project UUID used by the SDK.
 
 ```js
 import { importPKCS8, SignJWT } from "jose";
@@ -41,7 +41,7 @@ app.get("/api/feedback-identity", async (req, res) => {
     .setProtectedHeader({ alg: "EdDSA", typ: "JWT" })
     .setSubject(session.verifiedEmail)
     .setIssuer("https://app.example.org")
-    .setAudience("https://reports.example.net/feedback/v1/projects/pilot")
+    .setAudience("https://reports.example.net/feedback/v1/projects/5ad50d49-c2f1-46f8-b1ec-7319563956a0")
     .setIssuedAt()
     .setExpirationTime("2m")
     .sign(key);
@@ -56,7 +56,7 @@ Hintstitch checks the signature, issuer, audience, issuance time, expiration and
 ```tsx
 const { open } = useFeedback({
   serverUrl: "https://reports.example.net",
-  projectId: "pilot",
+  projectId: "5ad50d49-c2f1-46f8-b1ec-7319563956a0",
   identity: user ? {
     email: user.verifiedEmail,
     getToken: async () => {

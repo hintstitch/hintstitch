@@ -7,16 +7,16 @@ You need the URL of your Hintstitch Server and the origin of the application whe
 In your React app:
 
 ```sh
-npm install @hintstitch/react
+npm install @hintstitch/react@0.2.0
 ```
 
-The adapter installs the browser widget as a dependency. This example uses SDK 0.2.0 with Server 0.2.0. If your registry still serves SDK 0.1.0, use the [SDK release archives](https://github.com/hintstitch/hintstitch-sdk/releases/tag/v0.2.0) or [build them locally](#test-an-unpublished-sdk-build).
+The adapter installs the browser widget as a dependency. Use SDK 0.2.0 or a compatible later release. Replace the sample UUID with the project ID from the dashboard.
 
 ```tsx
 import { useFeedback } from "@hintstitch/react";
 
 export function FeedbackButton() {
-  const { open } = useFeedback({ projectId: "pilot", serverUrl: "https://reports.example.net" });
+  const { open } = useFeedback({ projectId: "5ad50d49-c2f1-46f8-b1ec-7319563956a0", serverUrl: "https://reports.example.net" });
   return (
     <button type="button" data-hintstitch-ignore="" onClick={open}>
       Give feedback
@@ -29,7 +29,7 @@ Render this component in your app shell. In Next.js App Router, add `"use client
 
 ## Connect your app
 
-Set `serverUrl` to the public HTTPS origin of your Hintstitch installation. In the Hintstitch dashboard register the project's exact app origin, including its port. The SDK calls the server directly. For local development, the app and server may also use HTTP on `127.0.0.1`, `localhost`, or `[::1]`. Register the exact app origin and set `serverUrl` to the running server’s origin, including its port. If your app restricts outgoing requests with Content Security Policy, include the server origin in `connect-src`.
+Set `serverUrl` to the public HTTPS origin of your Hintstitch installation. In the Hintstitch dashboard register the project's exact app origin, including its port, and choose **Copy project ID**. The SDK calls the server directly. For local development, the app and server may also use HTTP on `127.0.0.1`, `localhost`, or `[::1]`. Register the exact app origin and set `serverUrl` to the running server’s origin, including its port. If your app restricts outgoing requests with Content Security Policy, include the server origin in `connect-src`.
 
 For signed-in visitors, [connect your app’s existing login](visitor-identity.md) to open the toolbar directly.
 
@@ -49,7 +49,7 @@ Pass a synchronous `context` callback to `useFeedback` or `createFeedback`. It r
 
 ```tsx
 const { open } = useFeedback({
-  projectId: "pilot",
+  projectId: "5ad50d49-c2f1-46f8-b1ec-7319563956a0",
   serverUrl: "https://reports.example.net",
   context: () => ({ period: selectedPeriod, role: currentRole, version: appVersion }),
 });
