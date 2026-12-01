@@ -6,6 +6,7 @@ export interface User {
 export interface Project {
   identityPublicKey?: string | null;
   id: string;
+  name: string;
   origin: string;
 }
 export interface Report {

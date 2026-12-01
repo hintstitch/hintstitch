@@ -1,0 +1,108 @@
+name: Pull request conventions
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, edited, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pull-request-conventions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            chore
+            docs
+            ci
+            refactor
+            perf
+            test
+            build
+            style
+            revert
+  branch:
+    name: PR branch name
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate source branch
+        shell: bash
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPOSITORY: ${{ github.repository }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          # Release Please owns this same-repository branch.
+          if [[ "$BRANCH_NAME" == release-please--branches--main &&
+                "$HEAD_REPOSITORY" == "$BASE_REPOSITORY" &&
+                "$PR_AUTHOR" == 'github-actions[bot]' ]]; then
+            exit 0
+          fi
+
+          # Allow the existing server PR to finish on its current branch.
+          if [[ "$PR_NUMBER" == 4 && "$HEAD_REPOSITORY" == hintstitch/hintstitch &&
+                "$BRANCH_NAME" == codex/feedback-repository-context ]]; then
+            exit 0
+          fi
+
+          pattern='^(feat|fix|chore|docs|ci|refactor|perf|test|build|style|revert)/[a-z0-9]+(-[a-z0-9]+)*$'
+          if [[ ! "$BRANCH_NAME" =~ $pattern ]]; then
+            echo "::error::Use an allowed type and a lowercase kebab-case description, for example fix/navigation-bar-overlap."
+            exit 1
+          fi
+  commits:
+    name: PR commit messages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: .github/commitlint/package-lock.json
+      - run: npm ci --prefix .github/commitlint --ignore-scripts
+      - name: Validate PR commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          tool_dir=.github/commitlint
+          commits=$(git rev-list --reverse "$BASE_SHA..$HEAD_SHA")
+          while IFS= read -r sha; do
+            [[ -n "$sha" ]] || continue
+            # Grandfather the original commit of the existing server PR.
+            if [[ "$PR_NUMBER" == 4 && "$HEAD_REPOSITORY" == hintstitch/hintstitch &&
+                  "$HEAD_BRANCH" == codex/feedback-repository-context &&
+                  "$sha" == 47c0a8a805c9d2c0693de1222e30db4fa19fa7c9 ]]; then
+              continue
+            fi
+            echo "Checking commit $sha"
+            git show -s --format=%B "$sha" |
+              "$tool_dir/node_modules/.bin/commitlint" --config "$tool_dir/commitlint.config.mjs"
+          done <<< "$commits"

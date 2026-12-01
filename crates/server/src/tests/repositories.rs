@@ -1,4 +1,4 @@
-use super::{open, request};
+use super::{PROJECT_A, PROJECT_B, open, request};
 use crate::{
     http::router,
     repositories::sign_test_draft,
@@ -17,13 +17,15 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tempfile::tempdir;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const ADMIN: &str = "admin@example.org";
 const REPO: &str = "https://github.com/team/private-repo";
-const A: &str = "/team/api/projects/a/repositories";
-const B: &str = "/team/api/projects/b/repositories";
+fn repository_path(project: Uuid) -> String {
+    format!("/team/api/projects/{project}/repositories")
+}
 
-async fn session(store: &Store, project: &str, origin: &str, email: &str, token: &str) {
+async fn session(store: &Store, project: Option<Uuid>, origin: &str, email: &str, token: &str) {
     sqlx::query("INSERT INTO sessions VALUES($1,$2,$3,$4,$5)")
         .bind(secrets::hash(token))
         .bind(project)
@@ -37,7 +39,7 @@ async fn session(store: &Store, project: &str, origin: &str, email: &str, token:
 
 async fn admin_session(store: &Store) {
     workspace::bootstrap(store, ADMIN).await.unwrap();
-    session(store, "@team", &store.team_origin, ADMIN, "admin").await;
+    session(store, None, &store.team_origin, ADMIN, "admin").await;
 }
 
 async fn team_request(
@@ -79,7 +81,7 @@ fn draft(id: &str, path: &str, text: &str, revision: Option<i64>) -> Value {
     })
 }
 
-fn signed(store: &Store, project: &str, draft: Value) -> Value {
+fn signed(store: &Store, project: Uuid, draft: Value) -> Value {
     let signature = sign_test_draft(store, project, ADMIN, &draft);
     json!({"draft": draft, "signature": signature})
 }
@@ -95,32 +97,35 @@ async fn repository_approval_is_admin_only_project_bound_and_versioned() {
     let dir = tempdir().unwrap();
     let store = open(&dir.path().join("db")).await;
     admin_session(&store).await;
-    sqlx::query("INSERT INTO members VALUES('a','member@example.org',1)")
+    sqlx::query("INSERT INTO members VALUES($1,'member@example.org',1)")
+        .bind(PROJECT_A)
         .execute(&store.db)
         .await
         .unwrap();
     session(
         &store,
-        "@team",
+        None,
         &store.team_origin,
         "member@example.org",
         "member",
     )
     .await;
     let app = router(store.clone());
+    let a = &repository_path(PROJECT_A);
+    let b = &repository_path(PROJECT_B);
     let id = secrets::token();
-    let link = format!("{A}/{id}");
+    let link = format!("{a}/{id}");
     let original = draft(&id, "docs/guide.md", "Original reviewed source", None);
-    let creation = signed(&store, "a", original.clone());
-    assert_eq!(team_request(&app, Method::GET, A, "", None).await.0, 401);
+    let creation = signed(&store, PROJECT_A, original.clone());
+    assert_eq!(team_request(&app, Method::GET, a, "", None).await.0, 401);
     for (method, path, payload) in [
-        (Method::GET, A.to_owned(), None),
+        (Method::GET, a.to_string(), None),
         (
             Method::POST,
-            format!("{A}/preview"),
+            format!("{a}/preview"),
             Some(json!({"url":REPO,"paths":["docs/guide.md"]})),
         ),
-        (Method::PUT, A.to_owned(), Some(creation.clone())),
+        (Method::PUT, a.to_string(), Some(creation.clone())),
         (Method::DELETE, link.clone(), None),
     ] {
         assert_eq!(
@@ -129,25 +134,28 @@ async fn repository_approval_is_admin_only_project_bound_and_versioned() {
         );
     }
 
-    assert_eq!(approve(&app, B, creation.clone()).await, 400);
+    assert_eq!(approve(&app, b, creation.clone()).await, 400);
     let mut expired = original.clone();
     expired["expiresAt"] = json!(now() - 1);
-    assert_eq!(approve(&app, A, signed(&store, "a", expired)).await, 400);
-    let signature = sign_test_draft(&store, "a", "another-admin@example.org", &original);
     assert_eq!(
-        approve(&app, A, json!({"draft":original,"signature":signature})).await,
+        approve(&app, a, signed(&store, PROJECT_A, expired)).await,
         400
     );
-    assert_eq!(approve(&app, A, creation.clone()).await, 204);
+    let signature = sign_test_draft(&store, PROJECT_A, "another-admin@example.org", &original);
+    assert_eq!(
+        approve(&app, a, json!({"draft":original,"signature":signature})).await,
+        400
+    );
+    assert_eq!(approve(&app, a, creation.clone()).await, 204);
 
     let mut tampered = signed(
         &store,
-        "a",
+        PROJECT_A,
         draft(&id, "docs/new.md", "Reviewed replacement", Some(1)),
     );
     tampered["draft"]["files"][0]["text"] = json!("Unreviewed replacement");
-    assert_eq!(approve(&app, A, tampered).await, 400);
-    let (status, body) = team_request(&app, Method::GET, A, "admin", None).await;
+    assert_eq!(approve(&app, a, tampered).await, 400);
+    let (status, body) = team_request(&app, Method::GET, a, "admin", None).await;
     assert_eq!(status, 200);
     let rows: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(rows[0]["paths"], json!(["docs/guide.md"]));
@@ -155,18 +163,18 @@ async fn repository_approval_is_admin_only_project_bound_and_versioned() {
     assert!(rows[0].get("token").is_none());
     assert!(!body.contains("Original reviewed source"));
     assert_eq!(
-        team_request(&app, Method::GET, B, "admin", None).await.1,
+        team_request(&app, Method::GET, b, "admin", None).await.1,
         "[]"
     );
 
     let replacement = signed(
         &store,
-        "a",
+        PROJECT_A,
         draft(&id, "docs/new.md", "Reviewed replacement", Some(1)),
     );
-    assert_eq!(approve(&app, A, replacement.clone()).await, 204);
-    assert_eq!(approve(&app, A, replacement.clone()).await, 409);
-    let (_, body) = team_request(&app, Method::GET, A, "admin", None).await;
+    assert_eq!(approve(&app, a, replacement.clone()).await, 204);
+    assert_eq!(approve(&app, a, replacement.clone()).await, 409);
+    let (_, body) = team_request(&app, Method::GET, a, "admin", None).await;
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap()[0]["paths"],
         json!(["docs/new.md"])
@@ -177,10 +185,10 @@ async fn repository_approval_is_admin_only_project_bound_and_versioned() {
             .0,
         204
     );
-    assert_eq!(approve(&app, A, replacement).await, 409);
-    assert_eq!(approve(&app, A, creation).await, 409);
+    assert_eq!(approve(&app, a, replacement).await, 409);
+    assert_eq!(approve(&app, a, creation).await, 409);
     assert_eq!(
-        team_request(&app, Method::GET, A, "admin", None).await.1,
+        team_request(&app, Method::GET, a, "admin", None).await.1,
         "[]"
     );
 }
@@ -191,6 +199,7 @@ async fn repository_limits_count_only_active_links_and_replacement_bytes() {
     let store = open(&dir.path().join("db")).await;
     admin_session(&store).await;
     let app = router(store.clone());
+    let a = &repository_path(PROJECT_A);
     let id = secrets::token();
     let text = "ö".repeat(4096);
     let largest = |revision| {
@@ -198,18 +207,18 @@ async fn repository_limits_count_only_active_links_and_replacement_bytes() {
         let mut value = draft(&id, paths[0], &text, revision);
         value["paths"] = json!(paths);
         value["files"] = Value::Array(paths.map(|path| json!({"path":path,"text":text})).to_vec());
-        signed(&store, "a", value)
+        signed(&store, PROJECT_A, value)
     };
-    assert_eq!(approve(&app, A, largest(None)).await, 204);
-    assert_eq!(approve(&app, A, largest(Some(1))).await, 204);
+    assert_eq!(approve(&app, a, largest(None)).await, 204);
+    assert_eq!(approve(&app, a, largest(Some(1))).await, 204);
 
     let extra_repo = |index| {
         let mut value = draft(&secrets::token(), "docs/guide.md", "Details", None);
         value["url"] = json!(format!("https://github.com/team/repository-{index}"));
-        signed(&store, "a", value)
+        signed(&store, PROJECT_A, value)
     };
-    assert_eq!(approve(&app, A, extra_repo(0)).await, 409);
-    let link = format!("{A}/{id}");
+    assert_eq!(approve(&app, a, extra_repo(0)).await, 409);
+    let link = format!("{a}/{id}");
     assert_eq!(
         team_request(&app, Method::DELETE, &link, "admin", None)
             .await
@@ -217,9 +226,9 @@ async fn repository_limits_count_only_active_links_and_replacement_bytes() {
         204
     );
     for index in 0..5 {
-        assert_eq!(approve(&app, A, extra_repo(index)).await, 204);
+        assert_eq!(approve(&app, a, extra_repo(index)).await, 204);
     }
-    assert_eq!(approve(&app, A, extra_repo(5)).await, 409);
+    assert_eq!(approve(&app, a, extra_repo(5)).await, 409);
 }
 
 #[tokio::test]
@@ -248,29 +257,32 @@ async fn assistant_reads_only_current_approval_for_the_report_project() {
         Some(crate::provider::Provider::parse(&endpoint, None).unwrap());
     admin_session(&store).await;
     let app = router(store.clone());
+    let a = &repository_path(PROJECT_A);
+    let b = &repository_path(PROJECT_B);
     let id_a = secrets::token();
     let id_b = secrets::token();
     let snippet_a = "Alpha correctly requires a post code.";
     let snippet_b = "Beta uses an entirely different checkout.";
     for (project, path, id, file, snippet) in [
-        ("a", A, &id_a, "docs/alpha.md", snippet_a),
-        ("b", B, &id_b, "docs/beta.md", snippet_b),
+        (PROJECT_A, a, &id_a, "docs/alpha.md", snippet_a),
+        (PROJECT_B, b, &id_b, "docs/beta.md", snippet_b),
     ] {
         let body = signed(&store, project, draft(id, file, snippet, None));
         assert_eq!(approve(&app, path, body).await, 204);
     }
     let mut reports = Vec::new();
-    for (project, host) in [("a", "app.test"), ("b", "other.test")] {
+    for (project, host) in [(PROJECT_A, "app.test"), (PROJECT_B, "other.test")] {
         let owner = Visitor {
-            project: project.into(),
+            project,
             email: "visitor@example.org".into(),
         };
+        let token = project.to_string();
         session(
             &store,
-            project,
+            Some(project),
             &format!("https://{host}"),
             &owner.email,
-            project,
+            &token,
         )
         .await;
         let SubmitResult::Accepted(id) = store
@@ -287,11 +299,11 @@ async fn assistant_reads_only_current_approval_for_the_report_project() {
         };
         let path = format!("/feedback/v1/projects/{project}/feedback/{id}/assistant");
         let first = Some(json!({"turn":0,"body":"","locale":"en"}));
-        assert_eq!(request(&app, &path, first, project, host).await.0, 200);
+        assert_eq!(request(&app, &path, first, &token, host).await.0, 200);
         reports.push(path);
     }
 
-    let link = format!("{A}/{id_a}");
+    let link = format!("{a}/{id_a}");
     assert_eq!(
         team_request(&app, Method::DELETE, &link, "admin", None)
             .await
@@ -300,10 +312,11 @@ async fn assistant_reads_only_current_approval_for_the_report_project() {
     );
     let question = "Why is a post code needed?";
     let body = Some(json!({"turn":1,"body":question}));
-    let answer = request(&app, &reports[0], body.clone(), "a", "app.test").await;
+    let token = PROJECT_A.to_string();
+    let answer = request(&app, &reports[0], body.clone(), &token, "app.test").await;
     assert_eq!(answer.0, 200);
     assert_eq!(
-        request(&app, &reports[0], body, "a", "app.test").await.2,
+        request(&app, &reports[0], body, &token, "app.test").await.2,
         answer.2
     );
 

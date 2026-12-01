@@ -17,8 +17,25 @@ export function ProjectSettings({
   onSaved: (id: string) => void;
 }) {
   const [id, setId] = useState(""),
+    [name, setName] = useState(""),
     [origin, setOrigin] = useState(""),
-    [identityPublicKey, setIdentityPublicKey] = useState("");
+    [identityPublicKey, setIdentityPublicKey] = useState(""),
+    [copyStatus, setCopyStatus] = useState("");
+  function select(project?: Project) {
+    setId(project?.id ?? "");
+    setName(project?.name ?? "");
+    setOrigin(project?.origin ?? "");
+    setIdentityPublicKey(project?.identityPublicKey ?? "");
+    setCopyStatus("");
+  }
+  async function copyId() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopyStatus("Project ID copied.");
+    } catch {
+      setCopyStatus("Copy the project ID from the field.");
+    }
+  }
   return (
     <section className="settings">
       <h2>Projects</h2>
@@ -29,34 +46,49 @@ export function ProjectSettings({
           key={p.id}
           onClick={() => {
             onSelected(p.id);
-            setId(p.id);
-            setOrigin(p.origin);
-            setIdentityPublicKey(p.identityPublicKey ?? "");
+            select(p);
           }}
         >
-          <b>{p.id}</b>
+          <b>{p.name}</b>
           <span>{p.origin}</span>
         </button>
       ))}
+      {id && (
+        <Button variant="outline" type="button" onClick={() => select()}>
+          New project
+        </Button>
+      )}
       <Form
+        key={id}
         submit={async () => {
-          await api("projects", "POST", { id, origin, identityPublicKey: identityPublicKey.trim() || null });
-          onSaved(id);
-          setId("");
-          setOrigin("");
-          setIdentityPublicKey("");
+          const project = await api<Project>(
+            id ? "projects/" + id : "projects",
+            id ? "PUT" : "POST",
+            { name, origin, identityPublicKey: identityPublicKey.trim() || null },
+          );
+          select(project);
+          onSaved(project.id);
         }}
       >
         {(busy) => (
           <>
+            {id && (
+              <>
+                <label>
+                  Project ID
+                  <Input readOnly value={id} onFocus={(event) => event.currentTarget.select()} />
+                </label>
+                <div>
+                  <Button variant="outline" type="button" onClick={() => void copyId()}>
+                    Copy project ID
+                  </Button>
+                  <span className="ml-2" role="status">{copyStatus}</span>
+                </div>
+              </>
+            )}
             <label>
-              Project ID
-              <Input
-                required
-                pattern="[A-Za-z0-9_\-]+"
-                value={id}
-                onChange={(e) => setId(e.target.value)}
-              />
+              Project name
+              <Input required value={name} onChange={(e) => setName(e.target.value)} />
             </label>
             <label>
               App origin

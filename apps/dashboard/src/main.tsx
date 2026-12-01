@@ -24,8 +24,8 @@ function Workspace({ user }: { user: User }) {
     [page, setPage] = useState("Inbox"),
     [picked, setPicked] = useState("");
   const projects = list.data ?? [],
-    project =
-      projects.find((p) => p.id === picked)?.id ?? projects[0]?.id ?? "";
+    selectedProject = projects.find((p) => p.id === picked) ?? projects[0],
+    project = selectedProject?.id ?? "";
   const signOut = useMutation({
     mutationFn: () => api("sessions", "DELETE"),
     onSuccess: () => {
@@ -64,7 +64,9 @@ function Workspace({ user }: { user: User }) {
             onChange={(e) => setPicked(e.target.value)}
           >
             {projects.length ? (
-              projects.map((p) => <option key={p.id}>{p.id}</option>)
+              projects.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))
             ) : (
               <option value="">No projects</option>
             )}
@@ -80,7 +82,7 @@ function Workspace({ user }: { user: User }) {
       </aside>
       <main className="workspace">
         <header className="title">
-          <span>{project || "Workspace"}</span>
+          <span>{selectedProject?.name ?? "Workspace"}</span>
           <i>/</i>
           {page === "Inbox" ? "Team inbox" : page}
         </header>

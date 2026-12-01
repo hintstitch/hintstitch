@@ -8,6 +8,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     http::{Error, INVALID, MISSING, internal},
@@ -87,22 +88,17 @@ struct Repository {
     updated_at: i64,
 }
 
-async fn require_project(s: &Store, team: &Team, project: &str) -> Result<(), Error> {
+async fn require_project(s: &Store, team: &Team, project: Uuid) -> Result<(), Error> {
     team.administrator()?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1)")
-        .bind(project)
-        .fetch_one(&s.db)
-        .await
-        .map_err(internal)?;
-    if exists { Ok(()) } else { Err(MISSING) }
+    team.project(s, project).await
 }
 
 async fn list(
     State(s): State<Arc<Store>>,
     team: Team,
-    Path(project): Path<String>,
+    Path(project): Path<Uuid>,
 ) -> Result<Json<Vec<Repository>>, Error> {
-    require_project(&s, &team, &project).await?;
+    require_project(&s, &team, project).await?;
     let records: Vec<(String, String, Option<String>, String, i64)> = sqlx::query_as(
         "SELECT id,url,reference,files,updated_at FROM project_repositories WHERE project=$1 ORDER BY url",
     )
@@ -129,17 +125,17 @@ async fn list(
 async fn preview(
     State(s): State<Arc<Store>>,
     team: Team,
-    Path(project): Path<String>,
+    Path(project): Path<Uuid>,
     Json(input): Json<PreviewInput>,
 ) -> Result<Json<Preview>, Error> {
-    require_project(&s, &team, &project).await?;
+    require_project(&s, &team, project).await?;
     let url = repository_provider::repository_url(&input.url)?;
     let (id, revision) = match input.id {
         Some(id) => {
             let revision = sqlx::query_scalar(
                 "SELECT revision FROM project_repositories WHERE project=$1 AND id=$2",
             )
-            .bind(&project)
+            .bind(project)
             .bind(&id)
             .fetch_optional(&s.db)
             .await
@@ -165,19 +161,19 @@ async fn preview(
         expires_at: now() + PREVIEW_TTL,
         revision,
     };
-    let payload = preview_payload(&project, &team.email, &draft)?;
+    let payload = preview_payload(project, &team.email, &draft)?;
     let signature = URL_SAFE_NO_PAD.encode(s.secrets.verifier("repository-preview", &payload));
     Ok(Json(Preview { draft, signature }))
 }
 
-fn preview_payload(project: &str, email: &str, draft: &Draft) -> Result<String, Error> {
+fn preview_payload(project: Uuid, email: &str, draft: &Draft) -> Result<String, Error> {
     serde_json::to_string(&(project, email, draft)).map_err(internal)
 }
 
 #[cfg(test)]
 pub(crate) fn sign_test_draft(
     store: &Store,
-    project: &str,
+    project: Uuid,
     email: &str,
     draft: &serde_json::Value,
 ) -> String {
@@ -190,15 +186,15 @@ pub(crate) fn sign_test_draft(
 async fn approve(
     State(s): State<Arc<Store>>,
     team: Team,
-    Path(project): Path<String>,
+    Path(project): Path<Uuid>,
     Json(preview): Json<Preview>,
 ) -> Result<StatusCode, Error> {
-    require_project(&s, &team, &project).await?;
+    require_project(&s, &team, project).await?;
     let draft = preview.draft;
     let signature = URL_SAFE_NO_PAD
         .decode(preview.signature)
         .map_err(|_| INVALID)?;
-    let payload = preview_payload(&project, &team.email, &draft)?;
+    let payload = preview_payload(project, &team.email, &draft)?;
     if !s.secrets.verify("repository-preview", &payload, &signature) {
         return Err(INVALID);
     }
@@ -210,7 +206,7 @@ async fn approve(
     }
     let current: Option<i64> =
         sqlx::query_scalar("SELECT revision FROM project_repositories WHERE project=$1 AND id=$2")
-            .bind(&project)
+            .bind(project)
             .bind(&draft.id)
             .fetch_optional(&mut *tx)
             .await
@@ -223,7 +219,7 @@ async fn approve(
             "SELECT EXISTS(SELECT 1 FROM removed_project_repositories
              WHERE project=$1 AND id=$2 AND expires_at>$3)",
         )
-        .bind(&project)
+        .bind(project)
         .bind(&draft.id)
         .bind(time)
         .fetch_one(&mut *tx)
@@ -238,7 +234,7 @@ async fn approve(
         "SELECT count(*),CAST(COALESCE(SUM(text_bytes),0) AS BIGINT) FROM project_repositories
          WHERE project=$1 AND id<>$2",
     )
-    .bind(&project)
+    .bind(project)
     .bind(&draft.id)
     .fetch_one(&mut *tx)
     .await
@@ -283,12 +279,12 @@ async fn approve(
 async fn remove(
     State(s): State<Arc<Store>>,
     team: Team,
-    Path((project, id)): Path<(String, String)>,
+    Path((project, id)): Path<(Uuid, String)>,
 ) -> Result<StatusCode, Error> {
-    require_project(&s, &team, &project).await?;
+    require_project(&s, &team, project).await?;
     let mut tx = s.begin_write().await.map_err(internal)?;
     let removed = sqlx::query("DELETE FROM project_repositories WHERE project=$1 AND id=$2")
-        .bind(&project)
+        .bind(project)
         .bind(&id)
         .execute(&mut *tx)
         .await
@@ -314,7 +310,7 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) async fn context(s: &Store, project: &str) -> Result<Vec<File>, Error> {
+pub(crate) async fn context(s: &Store, project: Uuid) -> Result<Vec<File>, Error> {
     let snapshots: Vec<String> =
         sqlx::query_scalar("SELECT files FROM project_repositories WHERE project=$1 ORDER BY url")
             .bind(project)

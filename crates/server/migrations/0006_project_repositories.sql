@@ -1,5 +1,5 @@
 CREATE TABLE project_repositories (
-    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    project BLOB NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     id TEXT NOT NULL,
     url TEXT NOT NULL,
     reference TEXT,
@@ -12,7 +12,7 @@ CREATE TABLE project_repositories (
 );
 
 CREATE TABLE removed_project_repositories (
-    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    project BLOB NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     id TEXT NOT NULL,
     expires_at BIGINT NOT NULL,
     PRIMARY KEY (project, id)

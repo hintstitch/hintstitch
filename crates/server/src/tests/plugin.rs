@@ -142,7 +142,10 @@ async fn finalized_reports_require_current_project_membership() {
     let dir = tempdir().unwrap();
     let s = open(&dir.path().join("plugin.db")).await;
     let app = router(s.clone());
-    for (p, email) in [("a", "a@test.org"), ("b", "b@test.org")] {
+    for (p, email) in [
+        (super::PROJECT_A, "a@test.org"),
+        (super::PROJECT_B, "b@test.org"),
+    ] {
         sqlx::query("INSERT INTO members VALUES(?,?,0)")
             .bind(p)
             .bind(email)
@@ -151,9 +154,9 @@ async fn finalized_reports_require_current_project_membership() {
             .unwrap();
     }
     for (id, p, finalized) in [
-        ("one", "a", true),
-        ("two", "b", true),
-        ("draft", "a", false),
+        ("one", super::PROJECT_A, true),
+        ("two", super::PROJECT_B, true),
+        ("draft", super::PROJECT_A, false),
     ] {
         sqlx::query("INSERT INTO reports(id,project,email,submission_key,comment,created,link_digest,link_expires) VALUES(?,?,'visitor@test.org',?,?,0,?,0)").bind(id).bind(p).bind(id).bind(id).bind(secrets::hash(id)).execute(&s.db).await.unwrap();
         sqlx::query("INSERT INTO attachments VALUES(?,?)")

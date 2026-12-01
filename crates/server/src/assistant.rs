@@ -18,7 +18,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
-    http::{AppOrigin, Error, INVALID, LIMITED, MISSING, internal, visitor},
+    http::{Error, INVALID, LIMITED, MISSING, VisitorProject, internal, visitor},
     store::{Store, now},
 };
 
@@ -105,12 +105,12 @@ pub struct Handoff {
 
 pub async fn handoff(
     State(s): State<Arc<Store>>,
-    Path((p, r)): Path<(String, String)>,
-    Extension(AppOrigin(origin)): Extension<AppOrigin>,
+    Path((_, r)): Path<(String, String)>,
+    Extension(project): Extension<VisitorProject>,
     headers: HeaderMap,
     Json(input): Json<Handoff>,
 ) -> Result<StatusCode, Error> {
-    let who = visitor(&s, &p, &origin, &headers).await?;
+    let who = visitor(&s, &project, &headers).await?;
     if input.body.chars().count() > 4096 || input.turn > 24 {
         return Err(INVALID);
     }
@@ -119,7 +119,7 @@ pub async fn handoff(
         "SELECT EXISTS(SELECT 1 FROM reports WHERE id=$1 AND project=$2 AND email=$3)",
     )
     .bind(&r)
-    .bind(&p)
+    .bind(who.project)
     .bind(who.email)
     .fetch_one(&mut *tx)
     .await
@@ -161,12 +161,12 @@ pub async fn handoff(
 
 pub async fn chat(
     State(s): State<Arc<Store>>,
-    Path((p, r)): Path<(String, String)>,
-    Extension(AppOrigin(origin)): Extension<AppOrigin>,
+    Path((_, r)): Path<(String, String)>,
+    Extension(project): Extension<VisitorProject>,
     headers: HeaderMap,
     Json(turn): Json<Turn>,
 ) -> Result<Response, Error> {
-    let who = visitor(&s, &p, &origin, &headers).await?;
+    let who = visitor(&s, &project, &headers).await?;
     if turn.turn >= 24
         || turn.body.chars().count() > 4096
         || turn.locale.len() > 64
@@ -178,7 +178,7 @@ pub async fn chat(
     let (comment, path, context): (String, String, Option<String>) = sqlx::query_as(
         "SELECT comment,path,context FROM reports WHERE project=$1 AND email=$2 AND id=$3",
     )
-    .bind(&p)
+    .bind(who.project)
     .bind(who.email)
     .bind(&r)
     .fetch_optional(&s.db)
@@ -206,7 +206,7 @@ pub async fn chat(
     if let Some(Value::Object(metadata)) = &mut context {
         metadata.remove("app");
     }
-    let files = crate::repositories::context(&s, &p).await?;
+    let files = crate::repositories::context(&s, who.project).await?;
     let mut report =
         json!({"general_comment":comment,"page":path,"annotations":context,"locale":turn.locale});
     let system = if files.is_empty() {

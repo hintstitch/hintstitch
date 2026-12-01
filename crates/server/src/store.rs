@@ -2,9 +2,11 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use crate::database::{self, Database, Pool};
 use anyhow::Result;
-use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
+use hintstitch_core::{FeedbackStore, Submission, SubmitResult};
+use uuid::Uuid;
 
 use crate::{
+    config::ProjectConfig,
     mail::{Mail, enqueue},
     secrets::{self, Secrets},
 };
@@ -32,7 +34,7 @@ pub enum Verification {
 impl Store {
     pub async fn connect(
         path: &Path,
-        projects: BTreeMap<String, String>,
+        projects: BTreeMap<Uuid, ProjectConfig>,
         secrets: Secrets,
     ) -> Result<Arc<Self>> {
         let team_origin = std::env::var("HINTSTITCH_TEAM_ORIGIN")
@@ -42,12 +44,15 @@ impl Store {
             "invalid public server origin"
         );
         let db = database::connect(path).await?;
-        for (id, origin) in projects {
-            sqlx::query("INSERT INTO projects(id,origin) VALUES($1,$2) ON CONFLICT DO NOTHING")
-                .bind(id)
-                .bind(origin)
-                .execute(&db)
-                .await?;
+        for (id, project) in projects {
+            sqlx::query(
+                "INSERT INTO projects(id,name,origin) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(id)
+            .bind(project.name.trim())
+            .bind(project.origin)
+            .execute(&db)
+            .await?;
         }
         Ok(Arc::new(Self {
             db,
@@ -72,7 +77,7 @@ impl Store {
 
     pub async fn challenge(
         &self,
-        project: &str,
+        project: Option<Uuid>,
         origin: &str,
         email: &str,
     ) -> Result<Option<String>> {
@@ -84,7 +89,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         let (project_count, total): (i64, i64) = sqlx::query_as(
-            "SELECT count(CASE WHEN project=$1 THEN 1 END), count(*) FROM challenges",
+            "SELECT count(CASE WHEN project IS NOT DISTINCT FROM $1 THEN 1 END), count(*) FROM challenges",
         )
         .bind(project)
         .fetch_one(&mut *tx)
@@ -93,7 +98,7 @@ impl Store {
             return Ok(None);
         }
         let (count, last): (i64, Option<i64>) = sqlx::query_as(
-            "SELECT count(*), max(issued) FROM challenges WHERE project=$1 AND email=$2 AND issued>$3",
+            "SELECT count(*), max(issued) FROM challenges WHERE project IS NOT DISTINCT FROM $1 AND email=$2 AND issued>$3",
         )
         .bind(project)
         .bind(email)
@@ -130,7 +135,7 @@ impl Store {
 
     pub async fn verify(
         &self,
-        project: &str,
+        project: Option<Uuid>,
         origin: &str,
         id: &str,
         code: &str,
@@ -139,7 +144,7 @@ impl Store {
         let time = now();
         let row: Option<(String, Vec<u8>, i64)> = sqlx::query_as(
             "SELECT email, verifier, attempts FROM challenges
-             WHERE id=$1 AND project=$2 AND origin=$3 AND issued>$4 AND consumed=0",
+             WHERE id=$1 AND project IS NOT DISTINCT FROM $2 AND origin=$3 AND issued>$4 AND consumed=0",
         )
         .bind(id)
         .bind(project)
@@ -177,32 +182,28 @@ impl Store {
         .bind(project)
         .bind(origin)
         .bind(email)
-        .bind(time + if project == "@team" { MONTH } else { 8 * 3600 })
+        .bind(time + if project.is_none() { MONTH } else { 8 * 3600 })
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(Verification::Session(session))
     }
 
-    pub async fn visitor(
+    pub async fn session_email(
         &self,
-        project: &str,
+        project: Option<Uuid>,
         origin: &str,
         token: &str,
-    ) -> Result<Option<Visitor>> {
-        let email: Option<String> = sqlx::query_scalar(
-            "SELECT email FROM sessions WHERE digest=$1 AND project=$2 AND origin=$3 AND expires>$4",
+    ) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT email FROM sessions WHERE digest=$1 AND project IS NOT DISTINCT FROM $2 AND origin=$3 AND expires>$4",
         )
         .bind(secrets::hash(token))
         .bind(project)
         .bind(origin)
         .bind(now())
         .fetch_optional(&self.db)
-        .await?;
-        Ok(email.map(|email| Visitor {
-            project: project.into(),
-            email,
-        }))
+        .await?)
     }
 }
 
@@ -226,7 +227,7 @@ impl Store {
         let previous: Option<StoredCapture> = sqlx::query_as(
             "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id),context FROM reports WHERE project=$1 AND email=$2 AND submission_key=$3",
         )
-        .bind(&visitor.project)
+        .bind(visitor.project)
         .bind(&visitor.email)
         .bind(submission.key())
         .fetch_optional(&mut *tx)
@@ -247,7 +248,7 @@ impl Store {
                     count(CASE WHEN created >= $2 THEN 1 END), count(*)
              FROM reports WHERE project=$1",
         )
-        .bind(&visitor.project)
+        .bind(visitor.project)
         .bind(time - 86400)
         .bind(&visitor.email)
         .fetch_one(&mut *tx)
@@ -260,7 +261,7 @@ impl Store {
                 "SELECT coalesce(sum(length(png)),0) FROM attachments
                  JOIN reports ON reports.id=attachments.report WHERE reports.project=$1",
             )
-            .bind(&visitor.project)
+            .bind(visitor.project)
             .fetch_one(&mut *tx)
             .await?;
             if stored + bytes.len() as i64 > 1024 * 1024 * 1024 {
@@ -273,7 +274,7 @@ impl Store {
                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
         sqlx::query(insert)
             .bind(&id)
-            .bind(&visitor.project)
+            .bind(visitor.project)
             .bind(&visitor.email)
             .bind(submission.key())
             .bind(submission.comment())

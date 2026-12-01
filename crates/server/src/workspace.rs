@@ -1,4 +1,5 @@
 use crate::{
+    config::{project_name, valid_origin},
     http::{Error, FORBIDDEN, INVALID, LIMITED, MISSING, UNAUTHORIZED, check_origin, internal},
     mail::{Mail, enqueue},
     secrets,
@@ -9,23 +10,24 @@ use axum::{
     extract::{FromRequestParts, OriginalUri, Path, State},
     http::{HeaderMap, StatusCode, Uri, header, request::Parts},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use uuid::Uuid;
 
 type Db = Arc<Store>;
 type App = State<Db>;
 type Api<T> = Result<T, Error>;
 pub(crate) const MAX_REPLIES_PER_KIND: i64 = 128;
-const TEAM: &str = "@team";
 
 pub fn routes() -> Router<Db> {
     Router::new()
         .route("/team/api/challenges", post(login))
         .route("/team/api/sessions", post(verify).get(me).delete(logout))
-        .route("/team/api/projects", get(projects).post(save_project))
+        .route("/team/api/projects", get(projects).post(create_project))
+        .route("/team/api/projects/{p}", put(update_project))
         .merge(crate::repositories::routes())
         .route(
             "/team/api/projects/{p}/members",
@@ -104,7 +106,7 @@ async fn login(
     let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=$1 UNION SELECT 1 FROM members WHERE email=$2)")
         .bind(&email).bind(&email).fetch_one(&s.db).await.map_err(internal)?;
     let id = if allowed {
-        s.challenge(TEAM, &s.team_origin, &email)
+        s.challenge(None, &s.team_origin, &email)
             .await
             .map_err(internal)?
             .unwrap_or_else(secrets::token)
@@ -121,18 +123,18 @@ async fn verify(
 ) -> Api<Response> {
     check_origin(&s.team_origin, &h, &uri, true)?;
     match s
-        .verify(TEAM, &s.team_origin, &input.challenge_id, &input.code)
+        .verify(None, &s.team_origin, &input.challenge_id, &input.code)
         .await
         .map_err(internal)?
     {
         Verification::Session(t) => {
-            let visitor = s
-                .visitor(TEAM, &s.team_origin, &t)
+            let email = s
+                .session_email(None, &s.team_origin, &t)
                 .await
                 .map_err(internal)?
                 .ok_or(UNAUTHORIZED)?;
             sqlx::query("UPDATE members SET accepted=1 WHERE email=$1")
-                .bind(visitor.email)
+                .bind(email)
                 .execute(&s.db)
                 .await
                 .map_err(internal)?;
@@ -167,19 +169,19 @@ impl FromRequestParts<Db> for Team {
                     .find_map(|v| v.trim().strip_prefix("hintstitch_team="))
             })
             .ok_or(UNAUTHORIZED)?;
-        let who = s
-            .visitor(TEAM, &s.team_origin, token)
+        let email = s
+            .session_email(None, &s.team_origin, token)
             .await
             .map_err(internal)?
             .ok_or(UNAUTHORIZED)?;
         let admin =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM administrators WHERE email=$1)")
-                .bind(&who.email)
+                .bind(&email)
                 .fetch_one(&s.db)
                 .await
                 .map_err(internal)?;
         Ok(Self {
-            email: who.email,
+            email,
             admin,
             token: token.into(),
         })
@@ -189,7 +191,7 @@ impl Team {
     pub(crate) fn administrator(&self) -> Api<()> {
         if self.admin { Ok(()) } else { Err(FORBIDDEN) }
     }
-    async fn project(&self, s: &Store, p: &str) -> Api<()> {
+    pub(crate) async fn project(&self, s: &Store, p: Uuid) -> Api<()> {
         let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND ($2 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$3 AND accepted=1)))").bind(p).bind(self.admin).bind(&self.email).fetch_one(&s.db).await.map_err(internal)?;
         if ok { Ok(()) } else { Err(MISSING) }
     }
@@ -198,7 +200,7 @@ async fn me(t: Team) -> Json<Team> {
     Json(t)
 }
 async fn logout(State(s): App, t: Team) -> Api<Response> {
-    sqlx::query("DELETE FROM sessions WHERE digest=$1")
+    sqlx::query("DELETE FROM sessions WHERE digest=$1 AND project IS NULL")
         .bind(secrets::hash(&t.token))
         .execute(&s.db)
         .await
@@ -212,48 +214,104 @@ async fn logout(State(s): App, t: Team) -> Api<Response> {
     )
         .into_response())
 }
-#[derive(Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
 struct Project {
-    id: String,
+    id: Uuid,
+    name: String,
     origin: String,
-    #[serde(rename = "identityPublicKey")]
     identity_public_key: Option<String>,
 }
-async fn projects(State(s): App, t: Team) -> Api<Json<Vec<Project>>> {
-    Ok(Json(sqlx::query_as("SELECT id,origin,identity_public_key FROM projects WHERE $1 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$2 AND accepted=1) ORDER BY id").bind(t.admin).bind(t.email).fetch_all(&s.db).await.map_err(internal)?))
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectSettings {
+    name: String,
+    origin: String,
+    identity_public_key: Option<String>,
 }
-async fn save_project(State(s): App, t: Team, Json(p): Json<Project>) -> Api<StatusCode> {
-    t.administrator()?;
-    if p.id.is_empty()
-        || p.id.len() > 80
-        || !p
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        || p.identity_public_key
-            .as_deref()
-            .is_some_and(|k| crate::identity::public_key(k).is_none())
-        || !crate::config::valid_origin(&p.origin)
-    {
-        return Err(INVALID);
+
+impl ProjectSettings {
+    fn validate(self, id: Uuid) -> Api<Project> {
+        let name = project_name(&self.name).ok_or(INVALID)?;
+        if !valid_origin(&self.origin)
+            || self
+                .identity_public_key
+                .as_deref()
+                .is_some_and(|key| crate::identity::public_key(key).is_none())
+        {
+            return Err(INVALID);
+        }
+        Ok(Project {
+            id,
+            name: name.into(),
+            origin: self.origin,
+            identity_public_key: self.identity_public_key,
+        })
     }
-    sqlx::query(
-        "INSERT INTO projects(id,origin,identity_public_key) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin, identity_public_key=excluded.identity_public_key",
-    )
-    .bind(p.id)
-    .bind(p.origin)
-    .bind(p.identity_public_key)
-    .execute(&s.db)
-    .await
-    .map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn projects(State(s): App, t: Team) -> Api<Json<Vec<Project>>> {
+    Ok(Json(
+        sqlx::query_as(
+            "SELECT id,name,origin,identity_public_key FROM projects
+             WHERE $1 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$2 AND accepted=1)
+             ORDER BY name,id",
+        )
+        .bind(t.admin)
+        .bind(t.email)
+        .fetch_all(&s.db)
+        .await
+        .map_err(internal)?,
+    ))
+}
+
+async fn create_project(
+    State(s): App,
+    t: Team,
+    Json(input): Json<ProjectSettings>,
+) -> Api<(StatusCode, Json<Project>)> {
+    t.administrator()?;
+    let project = input.validate(Uuid::new_v4())?;
+    sqlx::query("INSERT INTO projects(id,name,origin,identity_public_key) VALUES($1,$2,$3,$4)")
+        .bind(project.id)
+        .bind(&project.name)
+        .bind(&project.origin)
+        .bind(&project.identity_public_key)
+        .execute(&s.db)
+        .await
+        .map_err(internal)?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+async fn update_project(
+    State(s): App,
+    t: Team,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ProjectSettings>,
+) -> Api<Json<Project>> {
+    t.administrator()?;
+    let project = input.validate(id)?;
+    let result =
+        sqlx::query("UPDATE projects SET name=$1,origin=$2,identity_public_key=$3 WHERE id=$4")
+            .bind(&project.name)
+            .bind(&project.origin)
+            .bind(&project.identity_public_key)
+            .bind(project.id)
+            .execute(&s.db)
+            .await
+            .map_err(internal)?;
+    if result.rows_affected() == 0 {
+        return Err(MISSING);
+    }
+    Ok(Json(project))
 }
 #[derive(Serialize, sqlx::FromRow)]
 struct Member {
     email: String,
     accepted: bool,
 }
-async fn members(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<Member>>> {
+async fn members(State(s): App, t: Team, Path(p): Path<Uuid>) -> Api<Json<Vec<Member>>> {
     t.administrator()?;
     Ok(Json(
         sqlx::query_as(
@@ -268,16 +326,21 @@ async fn members(State(s): App, t: Team, Path(p): Path<String>) -> Api<Json<Vec<
 async fn invite(
     State(s): App,
     t: Team,
-    Path(p): Path<String>,
+    Path(p): Path<Uuid>,
     Json(i): Json<Email>,
 ) -> Api<StatusCode> {
     t.administrator()?;
-    t.project(&s, &p).await?;
     let email = address(&i.email).ok_or(INVALID)?;
     let mut tx = s.db.begin().await.map_err(internal)?;
+    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
+        .bind(p)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or(MISSING)?;
     let inserted =
         sqlx::query("INSERT INTO members(project,email) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(&p)
+            .bind(p)
             .bind(&email)
             .execute(&mut *tx)
             .await
@@ -290,7 +353,7 @@ async fn invite(
                 to: email,
                 subject: "Your Hintstitch invitation".into(),
                 body: format!(
-                    "Sign in with this email address to join {p}:\n{}",
+                    "Sign in with this email address to join {name}:\n{}",
                     s.team_origin
                 ),
             },
@@ -306,7 +369,7 @@ async fn invite(
 async fn revoke(
     State(s): App,
     t: Team,
-    Path(p): Path<String>,
+    Path(p): Path<Uuid>,
     Json(i): Json<Email>,
 ) -> Api<StatusCode> {
     t.administrator()?;
@@ -338,10 +401,10 @@ struct InboxPage {
 async fn inbox(
     State(s): App,
     t: Team,
-    Path(p): Path<String>,
+    Path(p): Path<Uuid>,
     axum::extract::Query(page): axum::extract::Query<InboxPage>,
 ) -> Api<Json<Vec<Report>>> {
-    t.project(&s, &p).await?;
+    t.project(&s, p).await?;
     Ok(Json(
         sqlx::query_as(&format!(
             "{SELECT_REPORT} WHERE project=$1 ORDER BY created DESC,id LIMIT 50 OFFSET $2"
@@ -359,7 +422,7 @@ struct Message {
     body: String,
     created: i64,
 }
-async fn conversation(s: &Store, p: &str, r: &str) -> Api<(Report, Vec<Message>)> {
+async fn conversation(s: &Store, p: Uuid, r: &str) -> Api<(Report, Vec<Message>)> {
     let report = sqlx::query_as(&format!("{SELECT_REPORT} WHERE project=$1 AND id=$2"))
         .bind(p)
         .bind(r)
@@ -375,7 +438,7 @@ async fn conversation(s: &Store, p: &str, r: &str) -> Api<(Report, Vec<Message>)
             .map_err(internal)?;
     Ok((report, messages))
 }
-async fn report_context(s: &Store, p: &str, r: &str) -> Api<Option<crate::capture::Context>> {
+async fn report_context(s: &Store, p: Uuid, r: &str) -> Api<Option<crate::capture::Context>> {
     let raw: Option<String> =
         sqlx::query_scalar("SELECT context FROM reports WHERE project=$1 AND id=$2")
             .bind(p)
@@ -387,11 +450,11 @@ async fn report_context(s: &Store, p: &str, r: &str) -> Api<Option<crate::captur
         .transpose()
         .map_err(internal)
 }
-async fn detail(State(s): App, t: Team, Path((p, r)): Path<(String, String)>) -> Api<Json<Value>> {
-    t.project(&s, &p).await?;
-    let (report, messages) = conversation(&s, &p, &r).await?;
+async fn detail(State(s): App, t: Team, Path((p, r)): Path<(Uuid, String)>) -> Api<Json<Value>> {
+    t.project(&s, p).await?;
+    let (report, messages) = conversation(&s, p, &r).await?;
     Ok(Json(
-        json!({ "report":report,"messages":messages,"context":report_context(&s,&p,&r).await? }),
+        json!({ "report":report,"messages":messages,"context":report_context(&s,p,&r).await? }),
     ))
 }
 #[derive(Deserialize)]
@@ -401,10 +464,10 @@ struct Status {
 async fn status(
     State(s): App,
     t: Team,
-    Path((p, r)): Path<(String, String)>,
+    Path((p, r)): Path<(Uuid, String)>,
     Json(input): Json<Status>,
 ) -> Api<StatusCode> {
-    t.project(&s, &p).await?;
+    t.project(&s, p).await?;
     if !hintstitch_core::REPORT_STATUSES.contains(&input.status.as_str()) {
         return Err(INVALID);
     }
@@ -420,7 +483,7 @@ async fn status(
     }
     Ok(StatusCode::NO_CONTENT)
 }
-async fn image(s: &Store, p: &str, r: &str) -> Api<Response> {
+async fn image(s: &Store, p: Uuid, r: &str) -> Api<Response> {
     let bytes: Vec<u8> = sqlx::query_scalar(
         "SELECT png FROM attachments JOIN reports ON report=id WHERE project=$1 AND id=$2",
     )
@@ -439,9 +502,9 @@ async fn image(s: &Store, p: &str, r: &str) -> Api<Response> {
     )
         .into_response())
 }
-async fn team_image(State(s): App, t: Team, Path((p, r)): Path<(String, String)>) -> Api<Response> {
-    t.project(&s, &p).await?;
-    image(&s, &p, &r).await
+async fn team_image(State(s): App, t: Team, Path((p, r)): Path<(Uuid, String)>) -> Api<Response> {
+    t.project(&s, p).await?;
+    image(&s, p, &r).await
 }
 
 #[derive(Deserialize)]
@@ -449,7 +512,7 @@ struct Reply {
     body: String,
     draft: String,
 }
-async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Reply) -> Api<()> {
+async fn add_message(s: &Store, p: Uuid, r: &str, team: Option<&Team>, input: Reply) -> Api<()> {
     if !hintstitch_core::valid_reply(&input.body, &input.draft) {
         return Err(INVALID);
     }
@@ -536,11 +599,11 @@ async fn add_message(s: &Store, p: &str, r: &str, team: Option<&Team>, input: Re
 async fn reply(
     State(s): App,
     t: Team,
-    Path((p, r)): Path<(String, String)>,
+    Path((p, r)): Path<(Uuid, String)>,
     Json(input): Json<Reply>,
 ) -> Api<StatusCode> {
-    t.project(&s, &p).await?;
-    add_message(&s, &p, &r, Some(&t), input).await?;
+    t.project(&s, p).await?;
+    add_message(&s, p, &r, Some(&t), input).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 // Browser fragments stay out of HTTP request targets. Exchange the emailed
@@ -596,7 +659,7 @@ async fn resolve(
     h: &HeaderMap,
     uri: &Uri,
     write: bool,
-) -> Api<(String, String)> {
+) -> Api<(Uuid, String)> {
     let cookie = h
         .get_all(header::COOKIE)
         .iter()
@@ -618,9 +681,9 @@ async fn resolve_bearer(
     h: &HeaderMap,
     uri: &Uri,
     write: bool,
-) -> Api<(String, String)> {
+) -> Api<(Uuid, String)> {
     let hash = secrets::hash(token);
-    let (p,r):(String,String)=sqlx::query_as("SELECT project,id FROM reports WHERE (link_digest=$1 AND link_expires>$2) OR id=(SELECT report FROM conversation_links WHERE digest=$3 AND expires>$4)").bind(&hash).bind(now()).bind(&hash).bind(now()).fetch_optional(&s.db).await.map_err(internal)?.ok_or(MISSING)?;
+    let (p,r):(Uuid,String)=sqlx::query_as("SELECT project,id FROM reports WHERE (link_digest=$1 AND link_expires>$2) OR id=(SELECT report FROM conversation_links WHERE digest=$3 AND expires>$4)").bind(&hash).bind(now()).bind(&hash).bind(now()).fetch_optional(&s.db).await.map_err(internal)?.ok_or(MISSING)?;
     check_origin(&s.team_origin, h, uri, write).map_err(|_| MISSING)?;
     Ok((p, r))
 }
@@ -631,7 +694,7 @@ async fn public_image(
     h: HeaderMap,
 ) -> Api<Response> {
     let (p, r) = resolve(&s, &token, &h, &uri, false).await?;
-    image(&s, &p, &r).await
+    image(&s, p, &r).await
 }
 #[derive(Deserialize)]
 struct VisitorReply {
@@ -667,7 +730,7 @@ async fn public_reply(
     let (p, r) = resolve(&s, &token, &headers, &uri, !opaque).await?;
     add_message(
         &s,
-        &p,
+        p,
         &r,
         None,
         Reply {
@@ -693,7 +756,7 @@ async fn public_report(
         Err(Error(StatusCode::NOT_FOUND,_))=>return Ok((StatusCode::NOT_FOUND,Html("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Report unavailable · Hintstitch</title><main><h1>Report unavailable</h1><p>This private link has expired or is invalid. Check the latest email about your feedback.</p></main></html>")).into_response()),
         result=>result?,
     };
-    let (report, thread) = conversation(&s, &p, &r).await?;
+    let (report, thread) = conversation(&s, p, &r).await?;
     let mut messages = String::new();
     for m in thread {
         messages.push_str(&format!(
@@ -703,7 +766,7 @@ async fn public_report(
         ));
     }
     let mut annotations = String::new();
-    if let Some(context) = report_context(&s, &p, &r).await? {
+    if let Some(context) = report_context(&s, p, &r).await? {
         annotations.push_str(&format!(
             "<small>{} × {} px</small><ol>",
             context.width, context.height

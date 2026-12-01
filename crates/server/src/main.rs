@@ -111,3 +111,6 @@ mod tests;
 
 #[cfg(all(test, feature = "postgres"))]
 mod postgres_test;
+
+#[cfg(test)]
+mod project_tests;

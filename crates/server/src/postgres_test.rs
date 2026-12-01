@@ -1,16 +1,24 @@
 //! Runs against a disposable PostgreSQL database in CI.
 use crate::{
-    secrets::{self, Secrets},
+    config::ProjectConfig,
+    secrets::Secrets,
     store::{Store, Verification},
     workspace,
 };
-use hintstitch_core::{FeedbackStore, Submission, SubmitResult};
+use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
 use std::{collections::BTreeMap, path::Path};
+use uuid::Uuid;
 
 #[tokio::test]
 async fn postgres_preserves_feedback_and_retries_across_connections() {
-    let project = secrets::token();
-    let projects = BTreeMap::from([(project.clone(), "https://customer.test".to_owned())]);
+    let project = Uuid::new_v4();
+    let projects = BTreeMap::from([(
+        project,
+        ProjectConfig {
+            name: "Customer".into(),
+            origin: "https://customer.test".into(),
+        },
+    )]);
     let open = || {
         Store::connect(
             Path::new(""),
@@ -19,19 +27,26 @@ async fn postgres_preserves_feedback_and_retries_across_connections() {
         )
     };
     let first = open().await.unwrap();
+    let recipient = format!("tester-{project}@example.org");
     let id = first
-        .challenge(&project, "https://customer.test", "tester@example.org")
+        .challenge(Some(project), "https://customer.test", &recipient)
         .await
         .unwrap()
         .unwrap();
     // Retrieve the synthetic email exactly as the delivery worker sees it.
-    let mut envelope: Vec<u8> =
-        sqlx::query_scalar("SELECT envelope FROM outbox ORDER BY id DESC LIMIT 1")
-            .fetch_one(&first.db)
+    let envelopes: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT envelope FROM outbox ORDER BY id DESC")
+            .fetch_all(&first.db)
             .await
             .unwrap();
-    let email: crate::mail::Mail =
-        serde_json::from_slice(&first.secrets.open(&mut envelope).unwrap()).unwrap();
+    let email = envelopes
+        .into_iter()
+        .filter_map(|mut envelope| {
+            let plaintext = first.secrets.open(&mut envelope).ok()?;
+            serde_json::from_slice::<crate::mail::Mail>(&plaintext).ok()
+        })
+        .find(|email| email.to == recipient)
+        .expect("verification email should be queued");
     let code = email
         .body
         .split_whitespace()
@@ -41,17 +56,18 @@ async fn postgres_preserves_feedback_and_retries_across_connections() {
         })
         .unwrap();
     let Verification::Session(token) = first
-        .verify(&project, "https://customer.test", &id, code)
+        .verify(Some(project), "https://customer.test", &id, code)
         .await
         .unwrap()
     else {
         panic!("verification failed")
     };
-    let visitor = first
-        .visitor(&project, "https://customer.test", &token)
+    let email = first
+        .session_email(Some(project), "https://customer.test", &token)
         .await
         .unwrap()
         .unwrap();
+    let visitor = Visitor { project, email };
     let submit = || Submission::new(&visitor, "stable-key", "A report").unwrap();
     let other = open().await.unwrap();
     let (one, two) = tokio::join!(first.submit(submit()), other.submit(submit()));
@@ -61,7 +77,7 @@ async fn postgres_preserves_feedback_and_retries_across_connections() {
     };
     assert_eq!(id, replay);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM reports WHERE project=$1")
-        .bind(&project)
+        .bind(project)
         .fetch_one(&other.db)
         .await
         .unwrap();
@@ -81,8 +97,14 @@ async fn postgres_preserves_project_repository_approval_across_connections() {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    let project = secrets::token();
-    let projects = BTreeMap::from([(project.clone(), "https://customer.test".to_owned())]);
+    let project = Uuid::new_v4();
+    let projects = BTreeMap::from([(
+        project,
+        ProjectConfig {
+            name: "Customer".into(),
+            origin: "https://customer.test".into(),
+        },
+    )]);
     let open = || async {
         let mut store = Store::connect(
             Path::new(""),
@@ -98,7 +120,7 @@ async fn postgres_preserves_project_repository_approval_across_connections() {
     let email = "admin@example.org";
     workspace::bootstrap(&store, email).await.unwrap();
     let session = secrets::token();
-    sqlx::query("INSERT INTO sessions VALUES($1,'@team',$2,$3,$4)")
+    sqlx::query("INSERT INTO sessions VALUES($1,NULL,$2,$3,$4)")
         .bind(secrets::hash(&session))
         .bind(&store.team_origin)
         .bind(email)
@@ -112,7 +134,7 @@ async fn postgres_preserves_project_repository_approval_across_connections() {
         "paths": ["README.md"], "files": [{"path": "README.md", "text": "Approved context"}],
         "expiresAt": crate::store::now() + 60, "revision": null,
     });
-    let signature = crate::repositories::sign_test_draft(&store, &project, email, &draft);
+    let signature = crate::repositories::sign_test_draft(&store, project, email, &draft);
     let path = format!("/team/api/projects/{project}/repositories");
     let request = || {
         Request::builder()

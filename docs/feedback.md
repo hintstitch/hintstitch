@@ -1,6 +1,6 @@
 # Feedback journey
 
-1. A project administrator creates a project and configures the customer app's origin. The public project ID selects the destination for reports.
+1. A project administrator creates a project and configures the customer app's origin. The public project UUID selects the destination for reports.
 2. An app can [confirm its signed-in visitor](visitor-identity.md) and open the toolbar directly. Otherwise, a first-time visitor enters their email and confirms a one-time code. A returning visitor with a valid session can go straight to the toolbar.
 3. The visitor selects an element, draws a mark or pins a comment using the Hintstitch SDK toolbar.
 4. The visitor adds a comment and reviews the capture. The visitor decides when to send the screenshot and comments to Hintstitch Server.
@@ -10,7 +10,7 @@
 
 ## Session and access boundaries
 
-The project ID is public. A verified visitor session is scoped to the project and origin. The SDK sends the tab's visitor token directly to the configured server. The widget requests fresh tokens from the app backend for signed-in visitors. Visitors using email codes verify again when their session expires.
+The project UUID is public. A verified visitor session is scoped to the project and origin. The SDK sends the tab's visitor token directly to the configured server. The widget requests fresh tokens from the app backend for signed-in visitors. Visitors using email codes verify again when their session expires.
 
 Team access is separate and requires project permissions. A personal email link grants access to one report. Its token and the one-time email code are secrets. Capture design must define masking, preview and deletion before enabling recordings.
 
