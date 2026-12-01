@@ -70,3 +70,82 @@ async fn postgres_preserves_feedback_and_retries_across_connections() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_preserves_project_repository_approval_across_connections() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let project = secrets::token();
+    let projects = BTreeMap::from([(project.clone(), "https://customer.test".to_owned())]);
+    let open = || async {
+        let mut store = Store::connect(
+            Path::new(""),
+            projects.clone(),
+            Secrets::new(&[9; 32]).unwrap(),
+        )
+        .await
+        .unwrap();
+        Arc::get_mut(&mut store).unwrap().team_origin = "https://team.localhost".into();
+        store
+    };
+    let store = open().await;
+    let email = "admin@example.org";
+    workspace::bootstrap(&store, email).await.unwrap();
+    let session = secrets::token();
+    sqlx::query("INSERT INTO sessions VALUES($1,'@team',$2,$3,$4)")
+        .bind(secrets::hash(&session))
+        .bind(&store.team_origin)
+        .bind(email)
+        .bind(crate::store::now() + 300)
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let link = secrets::token();
+    let draft = json!({
+        "id": link, "url": "https://gitlab.com/group/private", "ref": "main",
+        "paths": ["README.md"], "files": [{"path": "README.md", "text": "Approved context"}],
+        "expiresAt": crate::store::now() + 60, "revision": null,
+    });
+    let signature = crate::repositories::sign_test_draft(&store, &project, email, &draft);
+    let path = format!("/team/api/projects/{project}/repositories");
+    let request = || {
+        Request::builder()
+            .uri(&path)
+            .header("host", "team.localhost")
+            .header("origin", "https://team.localhost")
+            .header("cookie", format!("hintstitch_team={session}"))
+    };
+    let put = request()
+        .method("PUT")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"draft": draft, "signature": signature}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        crate::http::router(store)
+            .oneshot(put)
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+
+    let reopened = crate::http::router(open().await);
+    let response = reopened
+        .oneshot(request().body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let list: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(list[0]["id"], link);
+    assert_eq!(list[0]["paths"], json!(["README.md"]));
+    assert!(list[0].get("files").is_none());
+}

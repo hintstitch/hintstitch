@@ -322,6 +322,56 @@ figcaption {
 .record form {
   margin: 0;
 }
+.project-repositories {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
+  padding-top: 18px;
+}
+.project-repositories > p {
+  color: var(--color-muted-foreground);
+}
+.project-repositories > form,
+.repository-record {
+  width: 100%;
+  min-width: 0;
+}
+.repository-record {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.repository-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.repository-file {
+  min-width: 0;
+}
+.repository-file figcaption {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.repository-file pre {
+  max-height: 16rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-muted);
+  padding: 10px;
+}
+.repository-file pre:focus-visible {
+  outline: 2px solid var(--color-ring);
+}
+.repository-confirmation {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
 .login {
   min-height: 100dvh;
   display: grid;

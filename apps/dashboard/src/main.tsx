@@ -88,6 +88,8 @@ function Workspace({ user }: { user: User }) {
         {page === "Projects" ? (
           <ProjectSettings
             list={projects}
+            project={project}
+            onSelected={setPicked}
             onSaved={(id) => {
               setPicked(id);
               void cache.invalidateQueries({ queryKey: ["projects"] });

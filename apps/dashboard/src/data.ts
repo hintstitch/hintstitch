@@ -29,7 +29,7 @@ export interface Thread {
   messages: { kind: string; body: string; created: number }[];
 }
 export class HttpError extends Error {
-  constructor(public status: number) {
+  constructor(public status: number, public code?: string) {
     super(
       (
         {
@@ -54,7 +54,10 @@ export async function api<T>(
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!response.ok) throw new HttpError(response.status);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new HttpError(response.status, typeof body?.error === "string" ? body.error : undefined);
+  }
   return response.status === 204 ? (undefined as T) : response.json();
 }
 export function useResource<T>(path: string, enabled = true, refresh = false) {

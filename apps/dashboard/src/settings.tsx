@@ -4,11 +4,16 @@ import { api, useResource, type Project } from "./data";
 import { ErrorLine, Form } from "./forms";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ProjectRepositories } from "./repositories";
 export function ProjectSettings({
   list,
+  project,
+  onSelected,
   onSaved,
 }: {
   list: Project[];
+  project: string;
+  onSelected: (id: string) => void;
   onSaved: (id: string) => void;
 }) {
   const [id, setId] = useState(""),
@@ -23,6 +28,7 @@ export function ProjectSettings({
           className="record"
           key={p.id}
           onClick={() => {
+            onSelected(p.id);
             setId(p.id);
             setOrigin(p.origin);
             setIdentityPublicKey(p.identityPublicKey ?? "");
@@ -71,6 +77,7 @@ export function ProjectSettings({
           </>
         )}
       </Form>
+      {project && <ProjectRepositories key={project} project={project} />}
     </section>
   );
 }

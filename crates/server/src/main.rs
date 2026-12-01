@@ -8,6 +8,8 @@ mod mail;
 mod plugin;
 mod plugin_auth;
 mod provider;
+mod repositories;
+mod repository_provider;
 mod secrets;
 mod store;
 mod workspace;

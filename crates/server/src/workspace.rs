@@ -26,6 +26,7 @@ pub fn routes() -> Router<Db> {
         .route("/team/api/challenges", post(login))
         .route("/team/api/sessions", post(verify).get(me).delete(logout))
         .route("/team/api/projects", get(projects).post(save_project))
+        .merge(crate::repositories::routes())
         .route(
             "/team/api/projects/{p}/members",
             get(members).post(invite).delete(revoke),
@@ -185,7 +186,7 @@ impl FromRequestParts<Db> for Team {
     }
 }
 impl Team {
-    fn administrator(&self) -> Api<()> {
+    pub(crate) fn administrator(&self) -> Api<()> {
         if self.admin { Ok(()) } else { Err(FORBIDDEN) }
     }
     async fn project(&self, s: &Store, p: &str) -> Api<()> {

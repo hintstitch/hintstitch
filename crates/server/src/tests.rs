@@ -794,6 +794,7 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
 }
 
 mod plugin;
+mod repositories;
 
 #[tokio::test]
 async fn visitor_preflight_allows_only_the_registered_app() {
