@@ -1,3 +1,4 @@
+import { BuildSource } from "./build-source";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, useResource, type Project } from "./data";
@@ -109,6 +110,7 @@ export function ProjectSettings({
           </>
         )}
       </Form>
+      {project && <BuildSource key={"build-" + project} project={project} />}
       {project && <ProjectRepositories key={project} project={project} />}
     </section>
   );

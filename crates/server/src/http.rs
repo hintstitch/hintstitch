@@ -45,6 +45,7 @@ pub fn router(store: Arc<Store>) -> Router {
             visitor_cors,
         ))
         .merge(crate::workspace::routes())
+        .merge(crate::build_source::publish_routes())
         .merge(crate::plugin_auth::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(store)
@@ -309,7 +310,7 @@ async fn submit(
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .is_some_and(|v| v.starts_with("multipart/form-data"));
-    let (body, path, png, context) = if is_capture {
+    let (body, path, png, context, build) = if is_capture {
         crate::capture::parse(req).await?
     } else {
         let bytes = axum::body::to_bytes(req.into_body(), 128 * 1024)
@@ -320,6 +321,7 @@ async fn submit(
         (
             unpack(Json::<Feedback>::from_request(req, &()).await)?,
             String::new(),
+            None,
             None,
             None,
         )
@@ -337,7 +339,13 @@ async fn submit(
         .map_err(internal)?;
     let result = if is_capture {
         store
-            .submit_with_capture(submission, &path, png.as_deref(), context.as_deref())
+            .submit_build(
+                submission,
+                &path,
+                png.as_deref(),
+                context.as_deref(),
+                build.as_deref(),
+            )
             .await
     } else {
         store.submit(submission).await

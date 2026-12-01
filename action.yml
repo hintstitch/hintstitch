@@ -1,0 +1,33 @@
+name: Publish Hintstitch build source
+description: Register the checked-out application's committed source before deployment
+inputs:
+  server:
+    description: Hintstitch HTTPS origin
+    required: true
+  project:
+    description: Target project UUID
+    required: true
+  repository:
+    description: Connected GitHub or GitLab repository URL
+    required: true
+  build:
+    description: Build ID embedded in the frontend
+    required: true
+  commit:
+    description: Commit used to build the frontend
+    required: true
+  token:
+    description: Project-scoped CI upload secret
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SOURCE_SERVER: ${{ inputs.server }}
+        SOURCE_PROJECT: ${{ inputs.project }}
+        SOURCE_REPO: ${{ inputs.repository }}
+        SOURCE_BUILD: ${{ inputs.build }}
+        SOURCE_COMMIT: ${{ inputs.commit }}
+        HINTSTITCH_BUILD_TOKEN: ${{ inputs.token }}
+      run: '"$GITHUB_ACTION_PATH/scripts/publish-build" --server "$SOURCE_SERVER" --project "$SOURCE_PROJECT" --repository "$SOURCE_REPO" --build "$SOURCE_BUILD" --commit "$SOURCE_COMMIT"'

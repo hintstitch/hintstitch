@@ -20,6 +20,7 @@ export interface Report {
   finalized: boolean;
 }
 export interface Thread {
+  source?: { build: string; repository: string | null; commit: string | null } | null;
   context?: {
     width: number;
     height: number;

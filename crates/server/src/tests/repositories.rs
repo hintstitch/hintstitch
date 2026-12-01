@@ -335,3 +335,166 @@ async fn assistant_reads_only_current_approval_for_the_report_project() {
     assert!(!first.contains(REPO));
     worker.abort();
 }
+
+#[tokio::test]
+async fn ci_pins_two_deployed_builds_and_reads_only_on_demand() {
+    use std::process::Command;
+    let payloads = Arc::new(Mutex::new(Vec::new()));
+    let recorded = payloads.clone();
+    let provider=Router::new().route("/v1/chat/completions",post(move |Json(body):Json<Value>| {
+        let recorded=recorded.clone();
+        async move {
+            let wants_read=!body.to_string().contains("visual only") && !body["messages"].as_array().unwrap().iter().any(|m|m["role"]=="tool");
+            recorded.lock().unwrap().push(body);
+            let message=if wants_read{json!({"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"inspect_build","arguments":"{\"action\":\"read\",\"query\":\"settings.txt\"}"}}]})}else{json!({"role":"assistant","content":"Thanks for reporting."})};
+            Json(json!({"choices":[{"message":message}]}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/v1/chat/completions?model=test",
+        listener.local_addr().unwrap()
+    );
+    let ai = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let dir = tempdir().unwrap();
+    let mut store = open(&dir.path().join("db")).await;
+    Arc::get_mut(&mut store).unwrap().ai_endpoint =
+        Some(crate::provider::Provider::parse(&url, None).unwrap());
+    admin_session(&store).await;
+    let app = router(store.clone());
+    let (status, response) = team_request(
+        &app,
+        Method::POST,
+        &format!("/team/api/projects/{PROJECT_A}/build-source"),
+        "admin",
+        Some(json!({"repository":REPO})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let token = serde_json::from_str::<Value>(&response).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let served = app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+    let gitdir = dir.path().join("repo");
+    std::fs::create_dir(&gitdir).unwrap();
+    tokio::task::spawn_blocking(move || {
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(&gitdir)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        git(&["init"]);
+        for build in ["build-a", "build-b"] {
+            std::fs::write(gitdir.join("settings.txt"), format!("marker-{build}")).unwrap();
+            git(&["add", "settings.txt"]);
+            git(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                build,
+            ]);
+            let result = Command::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../scripts/publish-build"
+            ))
+            .current_dir(&gitdir)
+            .env("HINTSTITCH_BUILD_TOKEN", &token)
+            .args([
+                "--server",
+                &address,
+                "--project",
+                &PROJECT_A.to_string(),
+                "--repository",
+                REPO,
+                "--commit",
+                "HEAD",
+                "--build",
+                build,
+            ])
+            .output()
+            .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    })
+    .await
+    .unwrap();
+    let visitor = Visitor {
+        project: PROJECT_A,
+        email: "visitor@example.org".into(),
+    };
+    session(
+        &store,
+        Some(PROJECT_A),
+        "https://app.test",
+        &visitor.email,
+        "visitor",
+    )
+    .await;
+    for (key, build, comment) in [
+        ("a", "build-a", "What happens?"),
+        ("b", "build-b", "What happens?"),
+        ("c", "build-a", "visual only"),
+    ] {
+        let boundary = "example-boundary";
+        let form = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\n{comment}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"buildId\"\r\n\r\n{build}\r\n--{boundary}--\r\n"
+        );
+        let req = Request::post(format!("/feedback/v1/projects/{PROJECT_A}/feedback"))
+            .header("host", "team.localhost")
+            .header("origin", "https://app.test")
+            .header("authorization", "Bearer visitor")
+            .header("idempotency-key", key)
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(form))
+            .unwrap();
+        let receipt = app.clone().oneshot(req).await.unwrap();
+        assert!(receipt.status().is_success(), "{}", receipt.status());
+        let receipt: Value =
+            serde_json::from_slice(&to_bytes(receipt.into_body(), 8192).await.unwrap()).unwrap();
+        let id = receipt["feedbackId"].as_str().unwrap();
+        let path = format!("/feedback/v1/projects/{PROJECT_A}/feedback/{id}/assistant");
+        assert_eq!(
+            request(
+                &app,
+                &path,
+                Some(json!({"turn":0,"body":""})),
+                "visitor",
+                "app.test"
+            )
+            .await
+            .0,
+            200
+        );
+    }
+    let requests = payloads.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for (i, payload) in requests.iter().enumerate() {
+        let text = payload.to_string();
+        assert_eq!(text.contains("marker-build-a"), i == 1);
+        assert_eq!(text.contains("marker-build-b"), i == 3);
+    }
+    server.abort();
+    ai.abort();
+}

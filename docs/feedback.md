@@ -27,3 +27,21 @@ Review the exact file contents before you approve them. The configured AI provid
 A bootstrapped administrator creates an HTTPS project and invites team members in the Hintstitch Server web interface. Selecting an element, starting a drawing or opening a new comment automatically captures the visible viewport. The pen draws directly on the masked image at viewport size, with a color picker in the toolbar. The renderer masks form fields, editable content, embedded surfaces and elements marked private before the visitor reviews the PNG. The draft stays in memory and the visitor can remove the image or draw on it before submission.
 
 Team members can read screenshots, change the report between Open, In progress and Resolved, and reply from the inbox. Each team reply emails a private link. The visitor can read the conversation and respond using that link. The capture workflow and HTTP contract cover still images.
+
+### Let the assistant inspect the reported build
+
+In **Projects**, select the application and open **Source from deployed builds**. Enter the repository URL, authorize whole-repository access for visitor answers, and store the one-time token as a masked CI secret. Use a separate project for each deployment audience. A visitor can supply a known build ID for that audience. Only connect repositories whose contents may inform visitor answers and may be sent to the configured AI provider.
+
+Build the application from a clean checkout and embed a unique build ID in its bundle using the SDK's `buildId` option. Before deploying, run the publisher with the same ID. The following example assumes the Hintstitch publisher is available on the CI runner and the current directory is the application checkout:
+
+```sh
+export VITE_HINTSTITCH_BUILD_ID="$CI_PIPELINE_ID"
+npm run build
+# Set HINTSTITCH_BUILD_TOKEN through the CI secret store.
+publish-build --server "$HINTSTITCH_SERVER" --project "$HINTSTITCH_PROJECT" \
+  --repository "$CI_PROJECT_URL" --build "$VITE_HINTSTITCH_BUILD_ID" --commit "$CI_COMMIT_SHA"
+```
+
+GitHub Actions callers can use the composite action at the root of the server repository, pinned to a reviewed commit. Supply its server, project, repository, build, commit and token inputs from a trusted deployment job. It needs the application checkout, Python 3 and Git. The publisher reads Git objects directly. The server verifies object hashes and tree membership and publishes each build in one transaction. Duplicate uploads with the same build ID and commit succeed. A different commit with the same ID is rejected.
+
+When feedback arrives, the server pins the report to the registered build. The assistant may list, search and read its text on demand. A missing build ID, unknown build or changed project origin prevents access. In this mode the assistant skips the project's separately approved file snapshots. Binary files, symlinks, LFS pointers and submodules are listed by type. Their contents are unavailable. A build may contain up to 20,000 tree entries and 24 MiB of file contents, and a project can register 64 builds per 30-day window. Source expires after 30 days. The hourly cleanup deletes expired file contents while preserving build registrations. Disconnecting the repository removes its registered builds and invalidates its upload credential.

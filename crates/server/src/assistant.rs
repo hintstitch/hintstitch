@@ -1,4 +1,5 @@
 //! Visitor-scoped, multimodal follow-up on an already accepted report.
+mod build_tools;
 use std::sync::Arc;
 
 use axum::{
@@ -206,7 +207,14 @@ pub async fn chat(
     if let Some(Value::Object(metadata)) = &mut context {
         metadata.remove("app");
     }
-    let files = crate::repositories::context(&s, who.project).await?;
+    let pinned = crate::build_source::pinned(&s, who.project, &r).await?;
+    let build_mode:bool=sqlx::query_scalar("SELECT (build_key IS NOT NULL OR EXISTS(SELECT 1 FROM source_connections WHERE project=$2)) FROM reports WHERE id=$1")
+        .bind(&r).bind(who.project).fetch_one(&s.db).await.map_err(internal)?;
+    let files = if build_mode {
+        Vec::new()
+    } else {
+        crate::repositories::context(&s, who.project).await?
+    };
     let mut report =
         json!({"general_comment":comment,"page":path,"annotations":context,"locale":turn.locale});
     let system = if files.is_empty() {
@@ -229,6 +237,15 @@ pub async fn chat(
     let streaming =
         headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) == Some("application/x-ndjson");
     let image = png.map(|bytes| STANDARD.encode(bytes));
+    if let Some(build) = pinned {
+        let scope = build_tools::Scope {
+            project: who.project,
+            report: &r,
+            build: &build,
+        };
+        let answer = build_tools::answer(&s, endpoint, scope, &turns, image.as_deref()).await?;
+        return Ok(Json(commit(&s, &r, &turn, &answer).await?).into_response());
+    }
     let protocol = endpoint.protocol();
     let result = endpoint
         .request(&s.ai_client, system, &turns, image.as_deref(), streaming)

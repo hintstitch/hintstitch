@@ -221,19 +221,38 @@ impl Store {
         png: Option<&[u8]>,
         context: Option<&str>,
     ) -> Result<SubmitResult> {
+        self.submit_build(submission, path, png, context, None)
+            .await
+    }
+    pub async fn submit_build(
+        &self,
+        submission: Submission<'_>,
+        path: &str,
+        png: Option<&[u8]>,
+        context: Option<&str>,
+        build: Option<&str>,
+    ) -> Result<SubmitResult> {
         let visitor = submission.visitor;
         let mut tx = self.begin_write().await?;
-        type StoredCapture = (String, String, String, Option<Vec<u8>>, Option<String>);
+        type StoredCapture = (
+            String,
+            String,
+            String,
+            Option<Vec<u8>>,
+            Option<String>,
+            Option<String>,
+        );
         let previous: Option<StoredCapture> = sqlx::query_as(
-            "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id),context FROM reports WHERE project=$1 AND email=$2 AND submission_key=$3",
+            "SELECT id, comment, path, (SELECT png FROM attachments WHERE report=reports.id),context,build_key FROM reports WHERE project=$1 AND email=$2 AND submission_key=$3",
         )
         .bind(visitor.project)
         .bind(&visitor.email)
         .bind(submission.key())
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some((id, comment, saved_path, saved_png, saved_context)) = previous {
-            if context != saved_context.as_deref()
+        if let Some((id, comment, saved_path, saved_png, saved_context, saved_build)) = previous {
+            if build != saved_build.as_deref()
+                || context != saved_context.as_deref()
                 || path != saved_path
                 || png != saved_png.as_deref()
             {
@@ -270,8 +289,8 @@ impl Store {
         }
         let id = secrets::token();
         let token = secrets::token();
-        let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context)
-                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context, build_key, source_build)
+                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (SELECT b.id FROM source_builds b JOIN source_connections c ON c.project=b.project JOIN projects p ON p.id=c.project WHERE b.project=$2 AND b.build_key=$11 AND c.origin=p.origin AND b.created>$6-2592000))";
         sqlx::query(insert)
             .bind(&id)
             .bind(visitor.project)
@@ -283,6 +302,7 @@ impl Store {
             .bind(time + MONTH)
             .bind(path)
             .bind(context)
+            .bind(build)
             .execute(&mut *tx)
             .await?;
         if let Some(bytes) = png {

@@ -20,12 +20,22 @@ pub struct Element {
 
 pub async fn parse(
     req: Request,
-) -> Result<(Feedback, String, Option<Vec<u8>>, Option<Context>), Error> {
+) -> Result<
+    (
+        Feedback,
+        String,
+        Option<Vec<u8>>,
+        Option<Context>,
+        Option<String>,
+    ),
+    Error,
+> {
     let mut form = Multipart::from_request(req, &())
         .await
         .map_err(|_| INVALID)?;
     let (mut comment, mut path, mut png) = (None, None, None);
     let mut context = None;
+    let mut build = None;
     while let Some(field) = form
         .next_field()
         .await
@@ -34,6 +44,13 @@ pub async fn parse(
         match field.name() {
             Some("comment") if comment.is_none() => {
                 comment = Some(field.text().await.map_err(|_| INVALID)?)
+            }
+            Some("buildId") if build.is_none() => {
+                let value = field.text().await.map_err(|_| INVALID)?;
+                if !crate::build_source::valid_key(&value) {
+                    return Err(INVALID);
+                }
+                build = Some(value);
             }
             Some("path") if path.is_none() => {
                 let value = field.text().await.map_err(|_| INVALID)?;
@@ -96,6 +113,7 @@ pub async fn parse(
         path.unwrap_or_default(),
         png,
         context,
+        build,
     ))
 }
 

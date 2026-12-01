@@ -39,6 +39,7 @@ function Conversation({ path, back }: { path: string; back: () => void }) {
           <small>
             {r.path || "Feedback"} · {date(r.created)}
           </small>
+          {thread.data.source && <p>Build {thread.data.source.build} · {thread.data.source.repository} {thread.data.source.commit ?? "Source unavailable"}</p>}
         </div>
         <select
           aria-label="Report status"

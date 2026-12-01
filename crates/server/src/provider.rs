@@ -102,6 +102,18 @@ impl Provider {
         png: Option<&str>,
         stream: bool,
     ) -> Result<RequestBuilder> {
+        let (request, payload) = self.prepare(client, system, turns, png, stream).await?;
+        Ok(request.json(&payload))
+    }
+
+    pub(crate) async fn prepare(
+        &self,
+        client: &Client,
+        system: &str,
+        turns: &[(&str, &str)],
+        png: Option<&str>,
+        stream: bool,
+    ) -> Result<(RequestBuilder, Value)> {
         let mut url = self.url.clone();
         if self.protocol == Protocol::Vertex {
             let method = if stream {
@@ -168,7 +180,7 @@ impl Provider {
                 json!({"systemInstruction":{"parts":[{"text":system}]},"contents":messages})
             }
         };
-        Ok(request.json(&payload))
+        Ok((request, payload))
     }
 
     pub fn protocol(&self) -> Protocol {
