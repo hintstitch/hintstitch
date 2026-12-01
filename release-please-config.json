@@ -7,7 +7,6 @@
   "packages": {
     ".": {
       "release-type": "simple",
-      "package-name": "Hintstitch Server",
       "extra-files": [
         {
           "type": "toml",
