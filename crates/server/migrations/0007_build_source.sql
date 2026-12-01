@@ -22,3 +22,7 @@ CREATE VIEW source_entries AS
 SELECT f.build,f.path,f.kind,v.body FROM source_files f
 JOIN source_builds b ON b.id=f.build
 LEFT JOIN source_blobs v ON v.project=b.project AND v.oid=f.oid;
+CREATE TABLE source_turns (
+    report TEXT PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL, expires BIGINT NOT NULL
+);

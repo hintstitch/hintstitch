@@ -111,6 +111,8 @@ async fn publish(
         .await
         .map_err(internal)?
         .ok_or(UNAUTHORIZED)?;
+    static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = UPLOADS.try_acquire().map_err(|_| crate::http::LIMITED)?;
     let Json(snapshot) = Json::<tree::Snapshot>::from_request(req, &())
         .await
         .map_err(|_| INVALID)?;
@@ -194,10 +196,12 @@ pub struct Query {
     query: String,
     #[serde(default)]
     offset: usize,
+    #[serde(default)]
+    column: usize,
 }
 pub async fn inspect(s: &Store, build: &str, input: Value) -> Result<Value, Error> {
     let q: Query = serde_json::from_value(input).map_err(|_| INVALID)?;
-    if q.query.len() > 1024 || q.offset > 1_000_000 {
+    if q.query.len() > 1024 || q.offset > 24 * 1024 * 1024 || q.column > 24 * 1024 * 1024 {
         return Err(INVALID);
     }
     match q.action.as_str() {
@@ -228,17 +232,33 @@ pub async fn inspect(s: &Store, build: &str, input: Value) -> Result<Value, Erro
                     .map_err(internal)?
                     .ok_or(MISSING)?;
             let mut lines = Vec::new();
-            let mut size = 0;
-            let mut more = false;
-            for line in body.as_deref().unwrap_or("").lines().skip(q.offset) {
-                if lines.len() == 80 || size + line.len() > 6000 {
-                    more = true;
+            let mut remaining = 6000;
+            let mut next = None;
+            for (index, line) in body
+                .as_deref()
+                .unwrap_or("")
+                .lines()
+                .enumerate()
+                .skip(q.offset)
+            {
+                let column = if index == q.offset { q.column } else { 0 };
+                let tail = line.get(column..).ok_or(INVALID)?;
+                if lines.len() == 80 || remaining == 0 {
+                    next = Some(json!({"offset":index,"column":column}));
                     break;
                 }
-                lines.push(line);
-                size += line.len();
+                let mut end = tail.len().min(remaining);
+                while !tail.is_char_boundary(end) {
+                    end -= 1;
+                }
+                lines.push(&tail[..end]);
+                remaining -= end;
+                if end < tail.len() {
+                    next = Some(json!({"offset":index,"column":column+end}));
+                    break;
+                }
             }
-            Ok(json!({"path":q.query,"kind":kind,"firstLine":q.offset+1,"lines":lines,"more":more}))
+            Ok(json!({"path":q.query,"kind":kind,"firstLine":q.offset+1,"lines":lines,"next":next}))
         }
         _ => Err(INVALID),
     }

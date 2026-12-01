@@ -243,8 +243,36 @@ pub async fn chat(
             report: &r,
             build: &build,
         };
-        let answer = build_tools::answer(&s, endpoint, scope, &turns, image.as_deref()).await?;
-        return Ok(Json(commit(&s, &r, &turn, &answer).await?).into_response());
+        // Keep concurrent provider requests for one report out of the tool loop.
+        // Expiration makes a cancelled or interrupted request retryable.
+        let lease = crate::secrets::token();
+        let claimed = sqlx::query("INSERT INTO source_turns(report,owner,expires) VALUES($1,$2,$3) ON CONFLICT(report) DO UPDATE SET owner=excluded.owner,expires=excluded.expires WHERE source_turns.expires<=$4")
+            .bind(&r).bind(&lease).bind(now()+150).bind(now()).execute(&s.db).await.map_err(internal)?;
+        if claimed.rows_affected() == 0 {
+            return Err(LIMITED);
+        }
+        let outcome = async {
+            let current = history(&mut *s.db.acquire().await.map_err(internal)?, &r).await?;
+            if replay(&current, &turn)? {
+                return Ok(Some(current));
+            }
+            let generation = build_tools::answer(&s, endpoint, scope, &turns, image.as_deref());
+            match tokio::time::timeout(std::time::Duration::from_secs(125), generation).await {
+                Ok(Ok(answer)) => Ok(Some(commit(&s, &r, &turn, &answer).await?)),
+                _ => Ok(None),
+            }
+        }
+        .await;
+        sqlx::query("DELETE FROM source_turns WHERE report=$1 AND owner=$2")
+            .bind(&r)
+            .bind(lease)
+            .execute(&s.db)
+            .await
+            .map_err(internal)?;
+        if let Some(messages) = outcome? {
+            return Ok(Json(messages).into_response());
+        }
+        // Providers without tool support can still clarify feedback without source.
     }
     let protocol = endpoint.protocol();
     let result = endpoint

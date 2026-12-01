@@ -338,28 +338,47 @@ async fn assistant_reads_only_current_approval_for_the_report_project() {
 
 #[tokio::test]
 async fn ci_pins_two_deployed_builds_and_reads_only_on_demand() {
+    for endpoint in [
+        "/v1/chat/completions?model=test",
+        "/v1/messages?model=test",
+        "/v1/projects/test/locations/global/publishers/google/models/test:generateContent",
+    ] {
+        verify_build_upload_and_chat(endpoint).await;
+    }
+}
+
+async fn verify_build_upload_and_chat(endpoint: &str) {
     use std::process::Command;
     let payloads = Arc::new(Mutex::new(Vec::new()));
     let recorded = payloads.clone();
-    let provider=Router::new().route("/v1/chat/completions",post(move |Json(body):Json<Value>| {
+    let provider=Router::new().fallback(post(move |uri:axum::http::Uri,Json(body):Json<Value>| {
         let recorded=recorded.clone();
         async move {
-            let wants_read=!body.to_string().contains("visual only") && !body["messages"].as_array().unwrap().iter().any(|m|m["role"]=="tool");
+            let text=body.to_string();
+            let wants_read=body.get("tools").is_some() && !text.contains("visual only") && !text.contains("marker-build-");
             recorded.lock().unwrap().push(body);
-            let message=if wants_read{json!({"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"inspect_build","arguments":"{\"action\":\"read\",\"query\":\"settings.txt\"}"}}]})}else{json!({"role":"assistant","content":"Thanks for reporting."})};
-            Json(json!({"choices":[{"message":message}]}))
+            let args=json!({"action":"read","query":"settings.txt"});
+            let answer="Thanks for reporting.";
+            let reply=if uri.path().ends_with("/messages") {
+                if wants_read {json!({"content":[{"type":"tool_use","id":"read","name":"inspect_build","input":args}]})}
+                else {json!({"content":[{"type":"text","text":answer}]})}
+            }else if uri.path().ends_with("generateContent") {
+                let part=if wants_read{json!({"functionCall":{"id":"read","name":"inspect_build","args":args}})}else{json!({"text":answer})};
+                json!({"candidates":[{"content":{"role":"model","parts":[part]}}]})
+            }else{
+                let message=if wants_read{json!({"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"inspect_build","arguments":args.to_string()}}]})}else{json!({"role":"assistant","content":answer})};
+                json!({"choices":[{"message":message}]})
+            };
+            Json(reply)
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!(
-        "http://{}/v1/chat/completions?model=test",
-        listener.local_addr().unwrap()
-    );
+    let url = format!("http://{}{endpoint}", listener.local_addr().unwrap());
     let ai = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     let dir = tempdir().unwrap();
     let mut store = open(&dir.path().join("db")).await;
     Arc::get_mut(&mut store).unwrap().ai_endpoint =
-        Some(crate::provider::Provider::parse(&url, None).unwrap());
+        Some(crate::provider::Provider::parse(&url, Some("fixture".to_owned())).unwrap());
     admin_session(&store).await;
     let app = router(store.clone());
     let (status, response) = team_request(
@@ -449,10 +468,12 @@ async fn ci_pins_two_deployed_builds_and_reads_only_on_demand() {
         "visitor",
     )
     .await;
+    let mut original = String::new();
     for (key, build, comment) in [
         ("a", "build-a", "What happens?"),
         ("b", "build-b", "What happens?"),
         ("c", "build-a", "visual only"),
+        ("d", "unregistered", "unknown build"),
     ] {
         let boundary = "example-boundary";
         let form = format!(
@@ -475,6 +496,9 @@ async fn ci_pins_two_deployed_builds_and_reads_only_on_demand() {
             serde_json::from_slice(&to_bytes(receipt.into_body(), 8192).await.unwrap()).unwrap();
         let id = receipt["feedbackId"].as_str().unwrap();
         let path = format!("/feedback/v1/projects/{PROJECT_A}/feedback/{id}/assistant");
+        if key == "a" {
+            original = path.clone();
+        }
         assert_eq!(
             request(
                 &app,
@@ -488,11 +512,36 @@ async fn ci_pins_two_deployed_builds_and_reads_only_on_demand() {
             200
         );
     }
+    let question = |turn| Some(json!({"turn":turn,"body":"Please explain."}));
+    assert_eq!(
+        request(&app, &original, question(1), "visitor", "app.test")
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        team_request(
+            &app,
+            Method::DELETE,
+            &format!("/team/api/projects/{PROJECT_A}/build-source"),
+            "admin",
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        request(&app, &original, question(2), "visitor", "app.test")
+            .await
+            .0,
+        200
+    );
     let requests = payloads.lock().unwrap();
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 9);
     for (i, payload) in requests.iter().enumerate() {
         let text = payload.to_string();
-        assert_eq!(text.contains("marker-build-a"), i == 1);
+        assert_eq!(text.contains("marker-build-a"), i == 1 || i == 7);
         assert_eq!(text.contains("marker-build-b"), i == 3);
     }
     server.abort();

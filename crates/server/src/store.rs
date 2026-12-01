@@ -290,7 +290,7 @@ impl Store {
         let id = secrets::token();
         let token = secrets::token();
         let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context, build_key, source_build)
-                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (SELECT b.id FROM source_builds b JOIN source_connections c ON c.project=b.project JOIN projects p ON p.id=c.project WHERE b.project=$2 AND b.build_key=$11 AND c.origin=p.origin AND b.created>$6-2592000))";
+                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (SELECT b.id FROM source_builds b JOIN source_connections c ON c.project=b.project JOIN projects p ON p.id=c.project WHERE b.project=$2 AND b.build_key=$11 AND c.origin=p.origin AND b.created>$12))";
         sqlx::query(insert)
             .bind(&id)
             .bind(visitor.project)
@@ -303,6 +303,7 @@ impl Store {
             .bind(path)
             .bind(context)
             .bind(build)
+            .bind(time - crate::build_source::RETENTION)
             .execute(&mut *tx)
             .await?;
         if let Some(bytes) = png {
