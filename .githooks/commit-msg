@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+tool_dir=.github/commitlint
+if [ ! -x "$tool_dir/node_modules/.bin/commitlint" ]; then
+  echo "Commitlint is missing. Run: npm ci --prefix $tool_dir --ignore-scripts" >&2
+  exit 1
+fi
+
+exec "$tool_dir/node_modules/.bin/commitlint" --config "$tool_dir/commitlint.config.mjs" --edit "$1"

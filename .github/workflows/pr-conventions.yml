@@ -65,3 +65,44 @@ jobs:
             echo "::error::Use an allowed type and a lowercase kebab-case description, for example fix/navigation-bar-overlap."
             exit 1
           fi
+  commits:
+    name: PR commit messages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: .github/commitlint/package-lock.json
+      - run: npm ci --prefix .github/commitlint --ignore-scripts
+      - name: Validate PR commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          tool_dir=.github/commitlint
+          commits=$(git rev-list --reverse "$BASE_SHA..$HEAD_SHA")
+          while IFS= read -r sha; do
+            [[ -n "$sha" ]] || continue
+            # Grandfather the original commit of the existing server PR.
+            if [[ "$PR_NUMBER" == 4 && "$HEAD_REPOSITORY" == hintstitch/hintstitch &&
+                  "$HEAD_BRANCH" == codex/feedback-repository-context &&
+                  "$sha" == 47c0a8a805c9d2c0693de1222e30db4fa19fa7c9 ]]; then
+              continue
+            fi
+            echo "Checking commit $sha"
+            git show -s --format=%B "$sha" |
+              "$tool_dir/node_modules/.bin/commitlint" --config "$tool_dir/commitlint.config.mjs"
+          done <<< "$commits"
