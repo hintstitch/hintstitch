@@ -206,7 +206,8 @@ components:
       name: projectId
       in: path
       required: true
-      schema: {type: string}
+      description: Project UUID in lowercase hyphenated form.
+      schema: {type: string, format: uuid}
   securitySchemes:
     visitor:
       type: http

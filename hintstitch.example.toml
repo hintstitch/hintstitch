@@ -1,8 +1,9 @@
 listen = "127.0.0.1:8080"
 database = "hintstitch.sqlite3"
 
-[projects]
-demo = "http://127.0.0.1:4173"
+[projects."5ad50d49-c2f1-46f8-b1ec-7319563956a0"]
+name = "Demo"
+origin = "http://127.0.0.1:4173"
 
 [smtp]
 host = "127.0.0.1"

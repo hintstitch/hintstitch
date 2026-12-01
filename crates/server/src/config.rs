@@ -3,14 +3,28 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use url::Url;
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
     pub database: PathBuf,
-    pub projects: BTreeMap<String, String>,
+    #[serde(default)]
+    pub projects: BTreeMap<Uuid, ProjectConfig>,
     pub smtp: Smtp,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    pub name: String,
+    pub origin: String,
+}
+
+pub fn project_name(input: &str) -> Option<&str> {
+    let name = input.trim();
+    (1..=80).contains(&name.chars().count()).then_some(name)
 }
 
 #[derive(Deserialize)]
@@ -42,11 +56,17 @@ impl Config {
         let port = env::var("PORT").unwrap_or_else(|_| "8080".into()).parse()?;
         let projects = match (
             env::var("HINTSTITCH_PROJECT_ID").ok(),
+            env::var("HINTSTITCH_PROJECT_NAME").ok(),
             env::var("HINTSTITCH_APP_ORIGIN").ok(),
         ) {
-            (Some(id), Some(origin)) => BTreeMap::from([(id, origin)]),
-            (None, None) => BTreeMap::new(),
-            _ => anyhow::bail!("set both HINTSTITCH_PROJECT_ID and HINTSTITCH_APP_ORIGIN"),
+            (Some(id), Some(name), Some(origin)) => BTreeMap::from([(
+                Uuid::parse_str(&id).context("HINTSTITCH_PROJECT_ID must be a UUID")?,
+                ProjectConfig { name, origin },
+            )]),
+            (None, None, None) => BTreeMap::new(),
+            _ => anyhow::bail!(
+                "set HINTSTITCH_PROJECT_ID, HINTSTITCH_PROJECT_NAME and HINTSTITCH_APP_ORIGIN together"
+            ),
         };
         let team = env::var("HINTSTITCH_TEAM_ORIGIN").context("missing team origin")?;
         ensure!(
@@ -71,16 +91,13 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
-        for (id, origin) in &self.projects {
+        for project in self.projects.values() {
             ensure!(
-                !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-                "invalid project ID"
+                project_name(&project.name).is_some(),
+                "invalid project name"
             );
             ensure!(
-                valid_origin(origin),
+                valid_origin(&project.origin),
                 "project origin must be a canonical HTTPS or HTTP loopback origin"
             );
         }
@@ -97,7 +114,17 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_origin;
+    use super::{Config, valid_origin};
+
+    #[test]
+    fn example_config_uses_a_stable_uuid_for_the_demo() {
+        let config: Config =
+            toml::from_str(include_str!("../../../hintstitch.example.toml")).unwrap();
+        config.validate().unwrap();
+        let (id, project) = config.projects.first_key_value().unwrap();
+        assert_eq!(id.get_version_num(), 4);
+        assert_eq!(project.name, "Demo");
+    }
 
     #[test]
     fn plaintext_origins_are_limited_to_canonical_loopback_addresses() {

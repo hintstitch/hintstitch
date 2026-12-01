@@ -1,17 +1,21 @@
+CREATE TABLE projects (
+    id UUID PRIMARY KEY, name TEXT NOT NULL, origin TEXT NOT NULL
+);
+
 CREATE TABLE challenges (
-    id TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL, origin TEXT NOT NULL,
+    id TEXT PRIMARY KEY NOT NULL, project UUID REFERENCES projects(id), origin TEXT NOT NULL,
     email TEXT NOT NULL, verifier BYTEA NOT NULL, issued BIGINT NOT NULL,
     attempts BIGINT NOT NULL DEFAULT 0, consumed BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX challenges_rate ON challenges(project, email, issued);
 
 CREATE TABLE sessions (
-    digest BYTEA PRIMARY KEY NOT NULL, project TEXT NOT NULL, origin TEXT NOT NULL,
+    digest BYTEA PRIMARY KEY NOT NULL, project UUID REFERENCES projects(id), origin TEXT NOT NULL,
     email TEXT NOT NULL, expires BIGINT NOT NULL
 );
 
 CREATE TABLE reports (
-    id TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL, email TEXT NOT NULL,
+    id TEXT PRIMARY KEY NOT NULL, project UUID NOT NULL REFERENCES projects(id), email TEXT NOT NULL,
     submission_key TEXT NOT NULL, comment TEXT NOT NULL, created BIGINT NOT NULL,
     link_digest BYTEA NOT NULL UNIQUE, link_expires BIGINT NOT NULL,
     UNIQUE(project, email, submission_key)
@@ -23,9 +27,8 @@ CREATE TABLE outbox (
 );
 CREATE INDEX outbox_due ON outbox(due);
 
-CREATE TABLE projects(id TEXT PRIMARY KEY NOT NULL, origin TEXT NOT NULL);
 CREATE TABLE administrators(email TEXT PRIMARY KEY NOT NULL);
-CREATE TABLE members(project TEXT NOT NULL REFERENCES projects(id), email TEXT NOT NULL,
+CREATE TABLE members(project UUID NOT NULL REFERENCES projects(id), email TEXT NOT NULL,
     accepted BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(project,email));
 ALTER TABLE reports ADD COLUMN status TEXT NOT NULL DEFAULT 'Open';
 ALTER TABLE reports ADD COLUMN path TEXT NOT NULL DEFAULT '';

@@ -13,13 +13,18 @@ use axum::{
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tower::ServiceExt;
+use uuid::{Uuid, uuid};
 
 use crate::{
+    config::ProjectConfig,
     http::router,
     mail::{Delivery, Mail, deliver_next},
     secrets::Secrets,
     store::{CODE_TTL, Store, Verification},
 };
+
+const PROJECT_A: Uuid = uuid!("8e6ab9a5-62c2-4655-a454-d74356544bb0");
+const PROJECT_B: Uuid = uuid!("55138a24-d3eb-4487-aadb-2f7fc727a484");
 
 #[derive(Default)]
 struct Inbox(Mutex<Vec<Mail>>);
@@ -32,8 +37,20 @@ impl Delivery for Inbox {
 
 async fn open(path: &Path) -> Arc<Store> {
     let projects = BTreeMap::from([
-        ("a".into(), "https://app.test".into()),
-        ("b".into(), "https://other.test".into()),
+        (
+            PROJECT_A,
+            ProjectConfig {
+                name: "Alpha".into(),
+                origin: "https://app.test".into(),
+            },
+        ),
+        (
+            PROJECT_B,
+            ProjectConfig {
+                name: "Beta".into(),
+                origin: "https://other.test".into(),
+            },
+        ),
     ]);
     let mut store = Store::connect(path, projects, Secrets::new(&[7; 32]).unwrap())
         .await
@@ -105,9 +122,9 @@ async fn visitor_flow_survives_retries_and_restart() {
     let app = router(store.clone());
     let inbox = Inbox::default();
     let host = "app.test";
-    let challenges = "/feedback/v1/projects/a/challenges";
-    let sessions = "/feedback/v1/projects/a/sessions";
-    let feedback = "/feedback/v1/projects/a/feedback";
+    let challenges = &format!("/feedback/v1/projects/{PROJECT_A}/challenges");
+    let sessions = &format!("/feedback/v1/projects/{PROJECT_A}/sessions");
+    let feedback = &format!("/feedback/v1/projects/{PROJECT_A}/feedback");
 
     let (status, _, body) = request(
         &app,
@@ -140,7 +157,7 @@ async fn visitor_flow_survives_retries_and_restart() {
     assert_eq!(
         request(
             &app,
-            "/feedback/v1/projects/b/sessions",
+            &format!("/feedback/v1/projects/{PROJECT_B}/sessions"),
             None,
             bearer,
             "other.test"
@@ -267,26 +284,38 @@ async fn challenge_limits_and_project_boundaries() {
     let dir = tempdir().unwrap();
     let store = open(&dir.path().join("db")).await;
     let origin = "https://app.test";
-    let issue = || store.challenge("a", origin, "one@app.test");
+    let issue = || store.challenge(Some(PROJECT_A), origin, "one@app.test");
     let id = issue().await.unwrap().unwrap();
     assert!(issue().await.unwrap().is_none());
     let code = code_from_mail(&store, &Inbox::default()).await;
     assert!(matches!(
-        store.verify("b", origin, &id, &code).await.unwrap(),
+        store
+            .verify(Some(PROJECT_B), origin, &id, &code)
+            .await
+            .unwrap(),
         Verification::Invalid
     ));
     for _ in 0..4 {
         assert!(matches!(
-            store.verify("a", origin, &id, "wrong").await.unwrap(),
+            store
+                .verify(Some(PROJECT_A), origin, &id, "wrong")
+                .await
+                .unwrap(),
             Verification::Invalid
         ));
     }
     assert!(matches!(
-        store.verify("a", origin, &id, "wrong").await.unwrap(),
+        store
+            .verify(Some(PROJECT_A), origin, &id, "wrong")
+            .await
+            .unwrap(),
         Verification::Limited
     ));
     assert!(matches!(
-        store.verify("a", origin, &id, &code).await.unwrap(),
+        store
+            .verify(Some(PROJECT_A), origin, &id, &code)
+            .await
+            .unwrap(),
         Verification::Limited
     ));
     for _ in 0..4 {
@@ -307,7 +336,10 @@ async fn challenge_limits_and_project_boundaries() {
         .await
         .unwrap();
     assert!(matches!(
-        store.verify("a", origin, &id, &code).await.unwrap(),
+        store
+            .verify(Some(PROJECT_A), origin, &id, &code)
+            .await
+            .unwrap(),
         Verification::Invalid
     ));
 }
@@ -317,7 +349,7 @@ async fn same_origin_posts_require_browser_origin_even_with_correct_host() {
     let dir = tempdir().unwrap();
     let app = router(open(&dir.path().join("db")).await);
     for origin in [None, Some("https://other.test")] {
-        let mut req = Request::post("/feedback/v1/projects/a/challenges")
+        let mut req = Request::post(format!("/feedback/v1/projects/{PROJECT_A}/challenges"))
             .header("host", "team.localhost")
             .header("content-type", "application/json");
         if let Some(origin) = origin {
@@ -342,7 +374,7 @@ async fn failed_receipt_enqueue_rolls_back_report_and_allows_retry() {
     let dir = tempdir().unwrap();
     let store = open(&dir.path().join("db")).await;
     let visitor = Visitor {
-        project: "a".into(),
+        project: PROJECT_A,
         email: "one@app.test".into(),
     };
     let draft = || Submission::new(&visitor, "draft", "A report").unwrap();
@@ -382,12 +414,12 @@ async fn different_visitors_and_projects_can_reuse_the_same_draft_key() {
     let store = open(&dir.path().join("db")).await;
     let mut ids = HashSet::new();
     for (project, email) in [
-        ("a", "one@app.test"),
-        ("b", "one@app.test"),
-        ("a", "two@app.test"),
+        (PROJECT_A, "one@app.test"),
+        (PROJECT_B, "one@app.test"),
+        (PROJECT_A, "two@app.test"),
     ] {
         let visitor = Visitor {
-            project: project.into(),
+            project,
             email: email.into(),
         };
         let draft = Submission::new(&visitor, "same-key", "same comment").unwrap();
@@ -406,7 +438,7 @@ async fn expired_mail_is_removed_before_delivery() {
     let dir = tempdir().unwrap();
     let store = open(&dir.path().join("db")).await;
     store
-        .challenge("a", "https://app.test", "expired@app.test")
+        .challenge(Some(PROJECT_A), "https://app.test", "expired@app.test")
         .await
         .unwrap()
         .unwrap();
@@ -415,7 +447,7 @@ async fn expired_mail_is_removed_before_delivery() {
         .await
         .unwrap();
     store
-        .challenge("a", "https://app.test", "current@app.test")
+        .challenge(Some(PROJECT_A), "https://app.test", "current@app.test")
         .await
         .unwrap()
         .unwrap();
@@ -439,7 +471,7 @@ async fn rejected_challenge_requests_return_contract_errors_without_queuing_mail
         (r#"{"email":"invalid"}"#, StatusCode::BAD_REQUEST),
         (oversized.as_str(), StatusCode::PAYLOAD_TOO_LARGE),
     ] {
-        let req = Request::post("/feedback/v1/projects/a/challenges")
+        let req = Request::post(format!("/feedback/v1/projects/{PROJECT_A}/challenges"))
             .header("host", "team.localhost")
             .header("origin", "https://app.test")
             .header("content-type", "application/json")
@@ -462,11 +494,11 @@ async fn rejected_challenge_requests_return_contract_errors_without_queuing_mail
 }
 
 #[tokio::test]
-async fn migrates_v01_receipts() {
+async fn later_schema_migrations_preserve_receipts() {
     use hintstitch_core::{FeedbackStore, Submission, SubmitResult, Visitor};
     use sqlx::{SqlitePool, migrate::Migrator, sqlite::SqliteConnectOptions};
     let dir = tempdir().unwrap();
-    let file = dir.path().join("legacy.sqlite");
+    let file = dir.path().join("initial.sqlite");
     let db = SqlitePool::connect_with(
         SqliteConnectOptions::new()
             .filename(&file)
@@ -474,15 +506,20 @@ async fn migrates_v01_receipts() {
     )
     .await
     .unwrap();
-    let mut legacy: Migrator = sqlx::migrate!();
-    legacy.migrations = legacy.migrations[..1].to_vec().into();
-    legacy.run(&db).await.unwrap();
-    sqlx::query("INSERT INTO reports VALUES ('existing','a','one@app.test','draft','Original feedback',1,?,?)")
-        .bind(crate::secrets::hash("original-link")).bind(crate::store::now()+3600).execute(&db).await.unwrap();
+    let mut initial: Migrator = sqlx::migrate!();
+    initial.migrations = initial.migrations[..1].to_vec().into();
+    initial.run(&db).await.unwrap();
+    sqlx::query("INSERT INTO projects VALUES (?,'Alpha','https://app.test')")
+        .bind(PROJECT_A)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO reports VALUES ('existing',?,'one@app.test','draft','Original feedback',1,?,?)")
+        .bind(PROJECT_A).bind(crate::secrets::hash("original-link")).bind(crate::store::now()+3600).execute(&db).await.unwrap();
     db.close().await;
     let store = open(&file).await;
     let visitor = Visitor {
-        project: "a".into(),
+        project: PROJECT_A,
         email: "one@app.test".into(),
     };
     let result = store
@@ -498,7 +535,7 @@ async fn tenant_scope_applies_to_messages_and_images_even_for_known_report_ids()
     let dir = tempdir().unwrap();
     let store = open(&dir.path().join("db")).await;
     let v = Visitor {
-        project: "b".into(),
+        project: PROJECT_B,
         email: "v@app.test".into(),
     };
     let SubmitResult::Accepted(id) = store
@@ -513,11 +550,12 @@ async fn tenant_scope_applies_to_messages_and_images_even_for_known_report_ids()
     else {
         panic!()
     };
-    sqlx::query("INSERT INTO members VALUES ('a','staff@app.test',1)")
+    sqlx::query("INSERT INTO members VALUES (?,'staff@app.test',1)")
+        .bind(PROJECT_A)
         .execute(&store.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO sessions VALUES (?,'@team',?,'staff@app.test',?)")
+    sqlx::query("INSERT INTO sessions VALUES (?,NULL,?,'staff@app.test',?)")
         .bind(crate::secrets::hash("staff"))
         .bind(&store.team_origin)
         .bind(crate::store::now() + 60)
@@ -525,7 +563,7 @@ async fn tenant_scope_applies_to_messages_and_images_even_for_known_report_ids()
         .await
         .unwrap();
     let app = router(store);
-    for p in ["a", "b"] {
+    for p in [PROJECT_A, PROJECT_B] {
         for suffix in ["", "/image", "/messages"] {
             let path = format!("/team/api/projects/{p}/reports/{id}{suffix}");
             let body = (suffix == "/messages").then(|| json!({"body":"a reply","draft":"draft"}));
@@ -545,7 +583,7 @@ async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
     let dir = tempdir().unwrap();
     let store = open(&dir.path().join("db")).await;
     let v = Visitor {
-        project: "a".into(),
+        project: PROJECT_A,
         email: "v@app.test".into(),
     };
     let SubmitResult::Accepted(id) = store
@@ -558,7 +596,7 @@ async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
     crate::workspace::bootstrap(&store, "staff@app.test")
         .await
         .unwrap();
-    sqlx::query("INSERT INTO sessions VALUES (?,'@team',?,'staff@app.test',?)")
+    sqlx::query("INSERT INTO sessions VALUES (?,NULL,?,'staff@app.test',?)")
         .bind(crate::secrets::hash("staff"))
         .bind(&store.team_origin)
         .bind(crate::store::now() + 60)
@@ -566,7 +604,7 @@ async fn reply_and_notification_commit_together_and_retries_are_idempotent() {
         .await
         .unwrap();
     let app = router(store.clone());
-    let path = format!("/team/api/projects/a/reports/{id}/messages");
+    let path = format!("/team/api/projects/{PROJECT_A}/reports/{id}/messages");
     let send = || {
         request(
             &app,
@@ -626,7 +664,7 @@ async fn element_only_report_compares_context_on_retry() {
     let dir = tempdir().unwrap();
     let store = open(&dir.path().join("db")).await;
     let visitor = Visitor {
-        project: "a".into(),
+        project: PROJECT_A,
         email: "reader@app.test".into(),
     };
     let draft = || Submission::with_attachment(&visitor, "draft", "", true).unwrap();
@@ -682,7 +720,7 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
         .unwrap(),
     );
     let owner = Visitor {
-        project: "a".into(),
+        project: PROJECT_A,
         email: "owner@app.test".into(),
     };
     let ctx = r#"{"app":{"period":"internal-period"},"width":100,"height":100,"elements":[{"tag":"button","note":"Missing","bounds":[2,6,20,10]}]}"#;
@@ -699,8 +737,9 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
         panic!()
     };
     for (token, email) in [("owner", &owner.email[..]), ("other", "other@app.test")] {
-        sqlx::query("INSERT INTO sessions VALUES(?,'a','https://app.test',?,?)")
+        sqlx::query("INSERT INTO sessions VALUES(?,?,'https://app.test',?,?)")
             .bind(crate::secrets::hash(token))
+            .bind(PROJECT_A)
             .bind(email)
             .bind(crate::store::now() + 600)
             .execute(&store.db)
@@ -708,7 +747,7 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
             .unwrap();
     }
     let app = router(store.clone());
-    let path = format!("/feedback/v1/projects/a/feedback/{report}/assistant");
+    let path = format!("/feedback/v1/projects/{PROJECT_A}/feedback/{report}/assistant");
     let first = Some(json!({"turn":0,"body":"","locale":"en"}));
     assert_eq!(
         request(&app, &path, first.clone(), "other", "app.test")
@@ -736,7 +775,7 @@ async fn assistant_reads_scoped_capture_and_replays_complete_turns() {
             .0,
         503
     );
-    let handoff = format!("/feedback/v1/projects/a/feedback/{report}/handoff");
+    let handoff = format!("/feedback/v1/projects/{PROJECT_A}/feedback/{report}/handoff");
     let note = Some(json!({"turn":2,"body":"One last detail"}));
     assert_eq!(
         request(&app, &handoff, note.clone(), "other", "app.test")
@@ -806,7 +845,7 @@ async fn visitor_preflight_allows_only_the_registered_app() {
     ] {
         let req = Request::builder()
             .method("OPTIONS")
-            .uri("/feedback/v1/projects/a/sessions")
+            .uri(format!("/feedback/v1/projects/{PROJECT_A}/sessions"))
             .header("host", "team.localhost")
             .header("origin", origin)
             .header("access-control-request-method", "GET")
@@ -867,7 +906,11 @@ async fn aggregate_challenge_and_submission_budgets_preserve_replays() {
     for n in 0..120 {
         assert!(
             store
-                .challenge("a", "https://app.test", &format!("user{n}@example.org"))
+                .challenge(
+                    Some(PROJECT_A),
+                    "https://app.test",
+                    &format!("user{n}@example.org")
+                )
                 .await
                 .unwrap()
                 .is_some()
@@ -875,20 +918,20 @@ async fn aggregate_challenge_and_submission_budgets_preserve_replays() {
     }
     assert!(
         store
-            .challenge("a", "https://app.test", "another@example.org")
+            .challenge(Some(PROJECT_A), "https://app.test", "another@example.org")
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .challenge("b", "https://other.test", "another@example.org")
+            .challenge(Some(PROJECT_B), "https://other.test", "another@example.org")
             .await
             .unwrap()
             .is_some()
     );
     let visitor = Visitor {
-        project: "a".into(),
+        project: PROJECT_A,
         email: "reporter@example.org".into(),
     };
     for n in 0..50 {
@@ -924,7 +967,7 @@ async fn app_identity_authenticates_only_the_scoped_visitor() {
         .unwrap();
     let app = router(store.clone());
     let now = crate::store::now();
-    let audience = "https://team.localhost/feedback/v1/projects/a";
+    let audience = &format!("https://team.localhost/feedback/v1/projects/{PROJECT_A}");
     let sign = |iss: &str, aud: &str, iat: i64, exp: i64| {
         let header = b64.encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
         let body = b64.encode(
@@ -938,7 +981,7 @@ async fn app_identity_authenticates_only_the_scoped_visitor() {
     };
     let issuer = "https://app.test";
     let token = sign(issuer, audience, now, now + 120);
-    let sessions = "/feedback/v1/projects/a/sessions";
+    let sessions = &format!("/feedback/v1/projects/{PROJECT_A}/sessions");
     assert_eq!(
         request(&app, sessions, None, &token, "app.test").await.0,
         204
@@ -946,7 +989,7 @@ async fn app_identity_authenticates_only_the_scoped_visitor() {
     assert_eq!(
         request(
             &app,
-            "/feedback/v1/projects/b/sessions",
+            &format!("/feedback/v1/projects/{PROJECT_B}/sessions"),
             None,
             &token,
             "other.test"
@@ -970,14 +1013,15 @@ async fn app_identity_authenticates_only_the_scoped_visitor() {
     }
     let (status, _, _) = request(
         &app,
-        "/feedback/v1/projects/a/feedback",
+        &format!("/feedback/v1/projects/{PROJECT_A}/feedback"),
         Some(json!({"comment":"Known app user"})),
         &token,
         "app.test",
     )
     .await;
     assert_eq!(status, 201);
-    let email: String = sqlx::query_scalar("SELECT email FROM reports WHERE project='a'")
+    let email: String = sqlx::query_scalar("SELECT email FROM reports WHERE project=?")
+        .bind(PROJECT_A)
         .fetch_one(&store.db)
         .await
         .unwrap();

@@ -8,7 +8,8 @@ set -euo pipefail
 : "${RUNTIME_ACCOUNT:?Set RUNTIME_ACCOUNT to the service account email}"
 : "${HINTSTITCH_ADMIN_EMAIL:?Set the initial administrator email}"
 : "${HINTSTITCH_APP_ORIGIN:?Set the HTTPS origin of the React app}"
-: "${HINTSTITCH_PROJECT_ID:?Set the Hintstitch project ID}"
+: "${HINTSTITCH_PROJECT_ID:?Set the Hintstitch project UUID}"
+: "${HINTSTITCH_PROJECT_NAME:?Set the Hintstitch project name}"
 : "${HINTSTITCH_SMTP_HOST:?Set the STARTTLS relay hostname}"
 : "${HINTSTITCH_SMTP_FROM:?Set the sender email}"
 SERVICE=${SERVICE:-hintstitch}
@@ -17,13 +18,13 @@ if [[ -z ${HINTSTITCH_TEAM_ORIGIN:-} ]]; then
   project_number=$(gcloud projects describe "$PROJECT" --project="$PROJECT" --format='value(projectNumber)' --quiet)
   HINTSTITCH_TEAM_ORIGIN="https://${SERVICE}-${project_number}.${REGION}.run.app"
 fi
-export HINTSTITCH_TEAM_ORIGIN HINTSTITCH_ADMIN_EMAIL HINTSTITCH_APP_ORIGIN HINTSTITCH_PROJECT_ID HINTSTITCH_SMTP_HOST HINTSTITCH_SMTP_FROM
+export HINTSTITCH_TEAM_ORIGIN HINTSTITCH_ADMIN_EMAIL HINTSTITCH_APP_ORIGIN HINTSTITCH_PROJECT_ID HINTSTITCH_PROJECT_NAME HINTSTITCH_SMTP_HOST HINTSTITCH_SMTP_FROM
 # JSON is also YAML and preserves commas and display names in environment values.
 env_file=$(mktemp)
 trap 'rm -f "$env_file"' EXIT
 python3 - "$env_file" <<'PY'
 import json, os, sys
-keys = ["TEAM_ORIGIN","ADMIN_EMAIL","APP_ORIGIN","PROJECT_ID","SMTP_HOST","SMTP_FROM",
+keys = ["TEAM_ORIGIN","ADMIN_EMAIL","APP_ORIGIN","PROJECT_ID","PROJECT_NAME","SMTP_HOST","SMTP_FROM",
         "SMTP_PORT","SMTP_USER","AI_URL","CHATGPT_REDIRECT_URI"]
 with open(sys.argv[1], "w") as file:
     json.dump({k:os.environ[k] for s in keys if (k := "HINTSTITCH_" + s) in os.environ},file)

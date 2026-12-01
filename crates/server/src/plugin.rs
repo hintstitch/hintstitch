@@ -113,7 +113,7 @@ pub async fn handle(
 #[derive(sqlx::FromRow, Serialize)]
 struct Summary {
     report_id: String,
-    project: String,
+    project: uuid::Uuid,
     comment: String,
     status: String,
     created: i64,
@@ -187,7 +187,7 @@ async fn report(
         .map(|raw| serde_json::from_str::<Value>(&raw))
         .transpose()?;
     Ok(text(json!({
-        "report_id":id, "project":r.get::<String,_>("project"),
+        "report_id":id, "project":r.get::<uuid::Uuid,_>("project"),
         "comment":r.get::<String,_>("comment"), "status":r.get::<String,_>("status"),
         "created":r.get::<i64,_>("created"), "path":r.get::<String,_>("path"),
         "context":context, "has_screenshot":r.get::<bool,_>("screenshot"), "conversation":messages

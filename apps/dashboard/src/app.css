@@ -132,9 +132,13 @@ form {
   padding-top: 22px;
   font-size: 12px;
   color: #68697a;
+  min-width: 0;
+  max-width: 100%;
 }
 .project-switch select {
   font-size: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 .sidebar footer {
   margin-top: auto;
@@ -176,6 +180,12 @@ form {
 .title i {
   color: #b4b2c2;
   font-style: normal;
+}
+.title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .inbox-layout {
   display: grid;

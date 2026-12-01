@@ -15,7 +15,8 @@ export INSTANCE_CONNECTION_NAME="$PROJECT:$REGION:$SERVICE"
 export RUNTIME_ACCOUNT="$SERVICE@$PROJECT.iam.gserviceaccount.com"
 export IMAGE="$REGION-docker.pkg.dev/$PROJECT/$SERVICE/server:0.2.0"
 export HINTSTITCH_ADMIN_EMAIL=you@company.example
-export HINTSTITCH_PROJECT_ID=pilot
+export HINTSTITCH_PROJECT_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+export HINTSTITCH_PROJECT_NAME=Pilot
 export HINTSTITCH_APP_ORIGIN=https://app.company.example
 export HINTSTITCH_SMTP_HOST=smtp.company.example
 export HINTSTITCH_SMTP_PORT=587
@@ -32,7 +33,7 @@ gcloud services enable run.googleapis.com sqladmin.googleapis.com artifactregist
 PUBLIC_ACCESS=1 ./scripts/setup-cloud-run
 ```
 
-Choose a fresh service/resource name for a new installation. Keep the same name when rerunning setup. The initial compile and Cloud SQL provisioning can take several minutes. The smallest shared-core tier is intended for pilots. Keep the database backups and master key recoverable together.
+Choose a fresh service/resource name for a new installation. Keep the service name and `HINTSTITCH_PROJECT_ID` when rerunning setup. The initial compile and Cloud SQL provisioning can take several minutes. The smallest shared-core tier is intended for pilots. Keep the database backups and master key recoverable together.
 
 For an **existing infrastructure** deployment, provide the runtime account, Cloud SQL connection name and image using the exports above. The database role needs permission to run migrations in its dedicated database. The runtime account needs Cloud SQL Client plus Secret Accessor on the following secrets.
 
