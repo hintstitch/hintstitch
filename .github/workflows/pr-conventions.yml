@@ -44,7 +44,16 @@ jobs:
           BRANCH_NAME: ${{ github.head_ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPOSITORY: ${{ github.repository }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
+          # Release Please owns this same-repository branch.
+          if [[ "$BRANCH_NAME" == release-please--branches--main &&
+                "$HEAD_REPOSITORY" == "$BASE_REPOSITORY" &&
+                "$PR_AUTHOR" == 'github-actions[bot]' ]]; then
+            exit 0
+          fi
+
           # Allow the existing server PR to finish on its current branch.
           if [[ "$PR_NUMBER" == 4 && "$HEAD_REPOSITORY" == hintstitch/hintstitch &&
                 "$BRANCH_NAME" == codex/feedback-repository-context ]]; then

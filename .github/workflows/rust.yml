@@ -55,11 +55,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --workspace --features postgres --locked
-      - run: docker build -f deploy/cloud-run.Dockerfile -t hintstitch/cloud-run:0.2.0 .
+      - name: Read server version
+        id: server-version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -er '.packages[] | select(.name == "hintstitch-server") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build Cloud Run image
+        env:
+          SERVER_VERSION: ${{ steps.server-version.outputs.version }}
+        run: docker build -f deploy/cloud-run.Dockerfile -t "hintstitch/cloud-run:$SERVER_VERSION" .
       - name: Export tested Cloud Run image
-        run: docker save hintstitch/cloud-run:0.2.0 | gzip > hintstitch-cloud-run-0.2.0-linux-amd64.tar.gz
+        env:
+          SERVER_VERSION: ${{ steps.server-version.outputs.version }}
+        run: docker save "hintstitch/cloud-run:$SERVER_VERSION" | gzip > "hintstitch-cloud-run-$SERVER_VERSION-linux-amd64.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: cloud-run-linux-amd64
-          path: hintstitch-cloud-run-0.2.0-linux-amd64.tar.gz
+          path: hintstitch-cloud-run-${{ steps.server-version.outputs.version }}-linux-amd64.tar.gz
+          if-no-files-found: error
           retention-days: 3
