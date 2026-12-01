@@ -1,7 +1,7 @@
 //! Runs against a disposable PostgreSQL database in CI.
 use crate::{
     config::ProjectConfig,
-    secrets::Secrets,
+    secrets::{self, Secrets},
     store::{Store, Verification},
     workspace,
 };
