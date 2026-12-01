@@ -1,0 +1,58 @@
+name: Pull request conventions
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, edited, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pull-request-conventions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            chore
+            docs
+            ci
+            refactor
+            perf
+            test
+            build
+            style
+            revert
+  branch:
+    name: PR branch name
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate source branch
+        shell: bash
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          # Allow the existing server PR to finish on its current branch.
+          if [[ "$PR_NUMBER" == 4 && "$HEAD_REPOSITORY" == hintstitch/hintstitch &&
+                "$BRANCH_NAME" == codex/feedback-repository-context ]]; then
+            exit 0
+          fi
+
+          pattern='^(feat|fix|chore|docs|ci|refactor|perf|test|build|style|revert)/[a-z0-9]+(-[a-z0-9]+)*$'
+          if [[ ! "$BRANCH_NAME" =~ $pattern ]]; then
+            echo "::error::Use an allowed type and a lowercase kebab-case description, for example fix/navigation-bar-overlap."
+            exit 1
+          fi
