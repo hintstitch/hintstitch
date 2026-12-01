@@ -58,7 +58,7 @@ test("admins approve repository files for the selected project", async ({ page }
   await expect(project).toHaveValue(storefront.id);
   await expect(page.getByLabel("Project name")).toHaveValue(storefront.name);
   await page.getByRole("button", { name: "Add repository" }).click();
-  await page.getByLabel("Repository URL").fill(repositoryUrl);
+  await page.getByLabel("Repository URL", { exact: true }).fill(repositoryUrl);
   await page.getByLabel("File paths, one per line").fill("README.md");
   const tokenInput = page.getByLabel("Read-only access token");
   await tokenInput.fill(token);
