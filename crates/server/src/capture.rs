@@ -16,6 +16,17 @@ pub struct Element {
     pub tag: String,
     pub note: String,
     pub bounds: [i32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<[i32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Drawing>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawing {
+    pub color: String,
+    pub points: Vec<[i32; 2]>,
 }
 
 pub async fn parse(
@@ -78,6 +89,12 @@ pub async fn parse(
                             || e.note.chars().count() > 1024
                             || e.bounds[2] < 0
                             || e.bounds[3] < 0
+                            || e.drawing.as_ref().is_some_and(|d| {
+                                !(2..=256).contains(&d.points.len())
+                                    || d.color.len() != 7
+                                    || !d.color.starts_with('#')
+                                    || !d.color.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+                            })
                     })
                 {
                     return Err(INVALID);
