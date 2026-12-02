@@ -60,17 +60,19 @@ pub(super) async fn answer(
                 payload["parallel_tool_calls"] = json!(false);
             }
         }
-        let response = request
+        let request = request
             .json(&payload)
-            .timeout(std::time::Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|_| UNAVAILABLE)?
-            .error_for_status()
-            .map_err(|_| UNAVAILABLE)?
-            .json::<Value>()
-            .await
-            .map_err(|_| UNAVAILABLE)?;
+            .timeout(std::time::Duration::from_secs(30));
+        let response = if history.is_empty() {
+            request.send().await.map_err(|_| UNAVAILABLE)?
+        } else {
+            build_source::dispatch(s, scope.project, scope.report, scope.build, request).await?
+        }
+        .error_for_status()
+        .map_err(|_| UNAVAILABLE)?
+        .json::<Value>()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
         let assistant = match protocol {
             Protocol::Chat => response["choices"][0]["message"].clone(),
             Protocol::Anthropic => json!({"role":"assistant","content":response["content"]}),

@@ -66,10 +66,12 @@ async fn enable(
     team.project(&s, project).await?;
     let url = repository_url(&input.repository)?;
     let token = secrets::token();
-    let result=sqlx::query("INSERT INTO source_connections(project,repository,origin,token_hash) SELECT id,$2,origin,$3 FROM projects WHERE id=$1 ON CONFLICT(project) DO NOTHING").bind(project).bind(url).bind(secrets::hash(&token)).execute(&s.db).await.map_err(internal)?;
+    let mut tx = s.begin_write().await.map_err(internal)?;
+    let result=sqlx::query("INSERT INTO source_connections(project,repository,origin,token_hash) SELECT id,$2,origin,$3 FROM projects WHERE id=$1 ON CONFLICT(project) DO NOTHING").bind(project).bind(url).bind(secrets::hash(&token)).execute(&mut *tx).await.map_err(internal)?;
     if result.rows_affected() != 1 {
         return Err(CONFLICT);
     }
+    tx.commit().await.map_err(internal)?;
     Ok(Json(json!({"token":token})))
 }
 async fn disable(
@@ -79,6 +81,8 @@ async fn disable(
 ) -> Result<StatusCode, Error> {
     team.administrator()?;
     team.project(&s, project).await?;
+    #[cfg(not(feature = "postgres"))]
+    let _guard = dispatch_file(&s, project, true).await?;
     sqlx::query("DELETE FROM source_connections WHERE project=$1")
         .bind(project)
         .execute(&s.db)
@@ -111,8 +115,10 @@ async fn publish(
         .await
         .map_err(internal)?
         .ok_or(UNAUTHORIZED)?;
-    static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let _permit = UPLOADS.try_acquire().map_err(|_| crate::http::LIMITED)?;
+    let _permit = s
+        .source_uploads
+        .try_acquire()
+        .map_err(|_| crate::http::LIMITED)?;
     let Json(snapshot) = Json::<tree::Snapshot>::from_request(req, &())
         .await
         .map_err(|_| INVALID)?;
@@ -124,6 +130,12 @@ async fn publish(
         .await
         .map_err(internal)??;
     let mut tx = s.begin_write().await.map_err(internal)?;
+    // SQLite already owns the writer slot. PostgreSQL must also lock the
+    // credentialed connection row against deletion until publication commits.
+    #[cfg(feature = "postgres")]
+    let locked_query = format!("{authorized} FOR SHARE OF c");
+    #[cfg(feature = "postgres")]
+    let authorized = locked_query.as_str();
     sqlx::query_scalar::<_, String>(authorized)
         .bind(project)
         .bind(hash)
@@ -131,14 +143,18 @@ async fn publish(
         .await
         .map_err(internal)?
         .ok_or(UNAUTHORIZED)?;
-    let prior: Option<String> =
-        sqlx::query_scalar("SELECT commit_id FROM source_builds WHERE project=$1 AND build_key=$2")
-            .bind(project)
-            .bind(&key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(internal)?;
-    if let Some(prior) = prior {
+    let prior: Option<(String, i64)> = sqlx::query_as(
+        "SELECT commit_id,created FROM source_builds WHERE project=$1 AND build_key=$2",
+    )
+    .bind(project)
+    .bind(&key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if let Some((prior, created)) = prior {
+        if prior == commit && created <= now() - RETENTION {
+            return Err(Error(StatusCode::GONE, "build_expired"));
+        }
         return if prior == commit {
             Ok(StatusCode::NO_CONTENT)
         } else {
@@ -154,6 +170,11 @@ async fn publish(
             .map_err(internal)?;
     if count >= 64 {
         return Err(Error(StatusCode::CONFLICT, "build_quota"));
+    }
+    let reservation=sqlx::query("INSERT INTO reserved_build_keys(project,build_key) VALUES($1,$2) ON CONFLICT(project,build_key) DO NOTHING")
+        .bind(project).bind(&key).execute(&mut *tx).await.map_err(internal)?;
+    if reservation.rows_affected() == 0 {
+        return Err(CONFLICT);
     }
     let id = secrets::token();
     sqlx::query(
@@ -184,9 +205,76 @@ async fn publish(
     Ok(StatusCode::CREATED)
 }
 
+const PIN_QUERY: &str = "SELECT b.id FROM reports r
+    JOIN source_builds b ON b.id=r.source_build AND b.project=r.project
+    JOIN source_connections c ON c.project=b.project JOIN projects p ON p.id=c.project
+    WHERE r.id=$1 AND r.project=$2 AND p.origin=c.origin AND b.created>$3";
+
 pub async fn pinned(s: &Store, project: Uuid, report: &str) -> Result<Option<String>, Error> {
-    sqlx::query_scalar("SELECT b.id FROM reports r JOIN source_builds b ON b.id=r.source_build AND b.project=r.project JOIN source_connections c ON c.project=b.project JOIN projects p ON p.id=c.project WHERE r.id=$1 AND r.project=$2 AND p.origin=c.origin AND b.created>$3")
-    .bind(report).bind(project).bind(now()-RETENTION).fetch_optional(&s.db).await.map_err(internal)
+    sqlx::query_scalar(PIN_QUERY)
+        .bind(report)
+        .bind(project)
+        .bind(now() - RETENTION)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(internal)
+}
+
+// A separate file per database and project keeps slow model requests out of
+// SQLite's database-wide writer lock. The operating system releases it on exit.
+#[cfg(not(feature = "postgres"))]
+async fn dispatch_file(s: &Store, project: Uuid, exclusive: bool) -> Result<std::fs::File, Error> {
+    let mut path = s.database_path.as_os_str().to_owned();
+    path.push(format!(".{project}.source-lock"));
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        if exclusive {
+            file.lock()?;
+        } else {
+            file.lock_shared()?;
+        }
+        Ok::<_, std::io::Error>(file)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)
+}
+
+pub async fn dispatch(
+    s: &Store,
+    project: Uuid,
+    report: &str,
+    build: &str,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, Error> {
+    // Hold the read guard until the provider acknowledges the request headers.
+    // Disconnect must take the conflicting guard before it can return success.
+    #[cfg(not(feature = "postgres"))]
+    let _guard = dispatch_file(s, project, false).await?;
+    #[cfg(feature = "postgres")]
+    let mut tx = s.db.begin().await.map_err(internal)?;
+    #[cfg(feature = "postgres")]
+    let pin: Option<String> = sqlx::query_scalar(&format!("{PIN_QUERY} FOR SHARE OF c"))
+        .bind(report)
+        .bind(project)
+        .bind(now() - RETENTION)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+    #[cfg(not(feature = "postgres"))]
+    let pin = pinned(s, project, report).await?;
+    if pin.as_deref() != Some(build) {
+        return Err(MISSING);
+    }
+    request
+        .send()
+        .await
+        .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "assistant_unavailable"))
 }
 
 #[derive(Deserialize)]
@@ -285,3 +373,6 @@ async fn purge(s: &Store) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM source_blobs WHERE NOT EXISTS (SELECT 1 FROM source_files f JOIN source_builds b ON b.id=f.build WHERE b.project=source_blobs.project AND f.oid=source_blobs.oid)").execute(&mut *tx).await?;
     tx.commit().await
 }
+
+#[cfg(test)]
+mod lifetime_tests;

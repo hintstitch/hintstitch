@@ -19,6 +19,9 @@ pub fn now() -> i64 {
 
 pub struct Store {
     pub db: Pool,
+    pub source_uploads: tokio::sync::Semaphore,
+    #[cfg(not(feature = "postgres"))]
+    pub database_path: std::path::PathBuf,
     pub ai_endpoint: Option<crate::provider::Provider>,
     pub ai_client: reqwest::Client,
     pub team_origin: String,
@@ -56,6 +59,9 @@ impl Store {
         }
         Ok(Arc::new(Self {
             db,
+            source_uploads: tokio::sync::Semaphore::new(2),
+            #[cfg(not(feature = "postgres"))]
+            database_path: path.canonicalize()?,
             ai_endpoint: std::env::var("HINTSTITCH_AI_URL")
                 .ok()
                 .filter(|v| !v.is_empty())
@@ -289,8 +295,8 @@ impl Store {
         }
         let id = secrets::token();
         let token = secrets::token();
-        let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context, build_key, source_build)
-                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (SELECT b.id FROM source_builds b JOIN source_connections c ON c.project=b.project JOIN projects p ON p.id=c.project WHERE b.project=$2 AND b.build_key=$11 AND c.origin=p.origin AND b.created>$12))";
+        let insert = "INSERT INTO reports(id, project, email, submission_key, comment, created, link_digest, link_expires, path, context, build_key, source_build, build_source_mode)
+                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (SELECT b.id FROM source_builds b JOIN source_connections c ON c.project=b.project JOIN projects p ON p.id=c.project WHERE b.project=$2 AND b.build_key=$11 AND c.origin=p.origin AND b.created>$12), ($11 IS NOT NULL OR EXISTS (SELECT 1 FROM source_connections WHERE project=$2)))";
         sqlx::query(insert)
             .bind(&id)
             .bind(visitor.project)

@@ -208,7 +208,7 @@ pub async fn chat(
         metadata.remove("app");
     }
     let pinned = crate::build_source::pinned(&s, who.project, &r).await?;
-    let build_mode:bool=sqlx::query_scalar("SELECT (build_key IS NOT NULL OR EXISTS(SELECT 1 FROM source_connections WHERE project=$2)) FROM reports WHERE id=$1")
+    let build_mode:bool=sqlx::query_scalar("SELECT (build_source_mode OR EXISTS(SELECT 1 FROM source_connections WHERE project=$2)) FROM reports WHERE id=$1")
         .bind(&r).bind(who.project).fetch_one(&s.db).await.map_err(internal)?;
     let files = if build_mode {
         Vec::new()
@@ -237,12 +237,7 @@ pub async fn chat(
     let streaming =
         headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) == Some("application/x-ndjson");
     let image = png.map(|bytes| STANDARD.encode(bytes));
-    if let Some(build) = pinned {
-        let scope = build_tools::Scope {
-            project: who.project,
-            report: &r,
-            build: &build,
-        };
+    if build_mode {
         // Keep concurrent provider requests for one report out of the tool loop.
         // Expiration makes a cancelled or interrupted request retryable.
         let lease = crate::secrets::token();
@@ -254,13 +249,41 @@ pub async fn chat(
         let outcome = async {
             let current = history(&mut *s.db.acquire().await.map_err(internal)?, &r).await?;
             if replay(&current, &turn)? {
-                return Ok(Some(current));
+                return Ok(current);
             }
-            let generation = build_tools::answer(&s, endpoint, scope, &turns, image.as_deref());
-            match tokio::time::timeout(std::time::Duration::from_secs(125), generation).await {
-                Ok(Ok(answer)) => Ok(Some(commit(&s, &r, &turn, &answer).await?)),
-                _ => Ok(None),
+            if let Some(build) = pinned.as_deref() {
+                let scope = build_tools::Scope {
+                    project: who.project,
+                    report: &r,
+                    build,
+                };
+                let generation = build_tools::answer(&s, endpoint, scope, &turns, image.as_deref());
+                if let Ok(Ok(answer)) =
+                    tokio::time::timeout(std::time::Duration::from_secs(90), generation).await
+                {
+                    return commit(&s, &r, &turn, &answer).await;
+                }
             }
+            // Keep the lease through source-free fallback and persistence.
+            let fallback = async {
+                let reply = endpoint
+                    .request(&s.ai_client, SYSTEM, &turns, image.as_deref(), false)
+                    .await
+                    .map_err(|_| UNAVAILABLE)?
+                    .send()
+                    .await
+                    .map_err(|_| UNAVAILABLE)?
+                    .error_for_status()
+                    .map_err(|_| UNAVAILABLE)?
+                    .json::<Value>()
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+                endpoint.protocol().answer(&reply).map_err(|_| UNAVAILABLE)
+            };
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(30), fallback)
+                .await
+                .map_err(|_| UNAVAILABLE)??;
+            commit(&s, &r, &turn, &answer).await
         }
         .await;
         sqlx::query("DELETE FROM source_turns WHERE report=$1 AND owner=$2")
@@ -269,10 +292,7 @@ pub async fn chat(
             .execute(&s.db)
             .await
             .map_err(internal)?;
-        if let Some(messages) = outcome? {
-            return Ok(Json(messages).into_response());
-        }
-        // Providers without tool support can still clarify feedback without source.
+        return Ok(Json(outcome?).into_response());
     }
     let protocol = endpoint.protocol();
     let result = endpoint
