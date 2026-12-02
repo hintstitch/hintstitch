@@ -28,6 +28,8 @@ pub fn routes() -> Router<Db> {
         .route("/team/api/sessions", post(verify).get(me).delete(logout))
         .route("/team/api/projects", get(projects).post(create_project))
         .route("/team/api/projects/{p}", put(update_project))
+        .merge(crate::repositories::routes())
+        .merge(crate::build_source::admin_routes())
         .route(
             "/team/api/projects/{p}/members",
             get(members).post(invite).delete(revoke),
@@ -187,10 +189,10 @@ impl FromRequestParts<Db> for Team {
     }
 }
 impl Team {
-    fn administrator(&self) -> Api<()> {
+    pub(crate) fn administrator(&self) -> Api<()> {
         if self.admin { Ok(()) } else { Err(FORBIDDEN) }
     }
-    async fn project(&self, s: &Store, p: Uuid) -> Api<()> {
+    pub(crate) async fn project(&self, s: &Store, p: Uuid) -> Api<()> {
         let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND ($2 OR EXISTS(SELECT 1 FROM members WHERE project=id AND email=$3 AND accepted=1)))").bind(p).bind(self.admin).bind(&self.email).fetch_one(&s.db).await.map_err(internal)?;
         if ok { Ok(()) } else { Err(MISSING) }
     }
@@ -452,8 +454,10 @@ async fn report_context(s: &Store, p: Uuid, r: &str) -> Api<Option<crate::captur
 async fn detail(State(s): App, t: Team, Path((p, r)): Path<(Uuid, String)>) -> Api<Json<Value>> {
     t.project(&s, p).await?;
     let (report, messages) = conversation(&s, p, &r).await?;
+    let (build,repository,commit):(Option<String>,Option<String>,Option<String>)=sqlx::query_as("SELECT r.build_key,c.repository,b.commit_id FROM reports r LEFT JOIN source_builds b ON b.id=r.source_build LEFT JOIN source_connections c ON c.project=b.project WHERE r.id=$1 AND r.project=$2").bind(&r).bind(p).fetch_one(&s.db).await.map_err(internal)?;
+    let source = build.map(|key| json!({"build":key,"repository":repository,"commit":commit}));
     Ok(Json(
-        json!({ "report":report,"messages":messages,"context":report_context(&s,p,&r).await? }),
+        json!({ "source":source,"report":report,"messages":messages,"context":report_context(&s,p,&r).await? }),
     ))
 }
 #[derive(Deserialize)]

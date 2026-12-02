@@ -1,14 +1,20 @@
+import { BuildSource } from "./build-source";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, useResource, type Project } from "./data";
 import { ErrorLine, Form } from "./forms";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ProjectRepositories } from "./repositories";
 export function ProjectSettings({
   list,
+  project,
+  onSelected,
   onSaved,
 }: {
   list: Project[];
+  project: string;
+  onSelected: (id: string) => void;
   onSaved: (id: string) => void;
 }) {
   const [id, setId] = useState(""),
@@ -36,7 +42,14 @@ export function ProjectSettings({
       <h2>Projects</h2>
       <p>Manage the origins where visitors can submit feedback.</p>
       {list.map((p) => (
-        <button className="record" key={p.id} onClick={() => select(p)}>
+        <button
+          className="record"
+          key={p.id}
+          onClick={() => {
+            onSelected(p.id);
+            select(p);
+          }}
+        >
           <b>{p.name}</b>
           <span>{p.origin}</span>
         </button>
@@ -97,6 +110,8 @@ export function ProjectSettings({
           </>
         )}
       </Form>
+      {project && <BuildSource key={"build-" + project} project={project} />}
+      {project && <ProjectRepositories key={project} project={project} />}
     </section>
   );
 }

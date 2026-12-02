@@ -1,4 +1,5 @@
 mod assistant;
+mod build_source;
 mod capture;
 mod config;
 mod database;
@@ -8,6 +9,8 @@ mod mail;
 mod plugin;
 mod plugin_auth;
 mod provider;
+mod repositories;
+mod repository_provider;
 mod secrets;
 mod store;
 mod workspace;
@@ -58,6 +61,7 @@ async fn main() -> Result<()> {
     tracing::info!(address=%listener.local_addr()?, "accepting requests");
     let (stop, receiver) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(mail::work(store.clone(), mail, receiver));
+    let cleanup = tokio::spawn(build_source::maintain(store.clone()));
     let app = http::router(store);
     let app = {
         use axum::http::{HeaderValue, header};
@@ -90,6 +94,7 @@ async fn main() -> Result<()> {
         .with_graceful_shutdown(shutdown())
         .await;
     stop.send_replace(true);
+    cleanup.abort();
     worker.await?;
     Ok(result?)
 }

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Publish the committed Git tree for the build being deployed."""
+import argparse
+import base64
+import json
+import os
+import subprocess
+import urllib.parse
+import urllib.request
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", *args])
+
+
+def snapshot(repository, revision):
+    commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
+    root = git("rev-parse", commit + "^{tree}").decode().strip()
+    objects = {commit: "commit", root: "tree"}
+    for record in git("ls-tree", "-r", "-t", "-z", commit).split(b"\0"):
+        if record:
+            _, kind, oid = record.split(b"\t", 1)[0].decode().split()
+            if kind != "commit":
+                objects[oid] = kind
+    encoded = {}
+    total = 0
+    with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        for oid in objects:
+            proc.stdin.write((oid + "\n").encode())
+            proc.stdin.flush()
+            _, kind, length = proc.stdout.readline().decode().split()
+            total += int(length)
+            if total > 28 * 1024 * 1024 or kind != objects[oid]:
+                proc.kill()
+                raise ValueError("Invalid or oversized snapshot")
+            encoded[oid] = base64.b64encode(proc.stdout.read(int(length))).decode()
+            assert proc.stdout.read(1) == b"\n"
+        proc.stdin.close()
+    return {"repository": repository, "commit": commit, "objects": encoded}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("server", "project", "repository", "build", "commit"):
+        parser.add_argument("--" + arg, required=True)
+    args = parser.parse_args()
+    origin = urllib.parse.urlsplit(args.server)
+    if origin.scheme != "https" and not (origin.scheme == "http" and origin.hostname in ("localhost", "127.0.0.1", "::1")):
+        parser.error("Use an HTTPS server or local loopback address")
+    path = "/ci/v1/projects/{}/builds/{}".format(*(urllib.parse.quote(value, safe="") for value in (args.project, args.build)))
+    payload = json.dumps(snapshot(args.repository, args.commit)).encode()
+    request = urllib.request.Request(args.server.rstrip("/") + path, data=payload, method="PUT",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["HINTSTITCH_BUILD_TOKEN"]})
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=120) as response:
+        print("Build registered:", response.status)
