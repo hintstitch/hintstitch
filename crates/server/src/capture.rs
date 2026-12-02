@@ -160,3 +160,23 @@ fn validate(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     }
     Ok(output)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Context;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_and_extended_annotation_metadata_round_trip() {
+        let legacy = json!({"tag":"button","note":"Check this","bounds":[10,20,30,40]});
+        let drawing = json!({
+            "tag":"Drawing","note":"","bounds":[12,24,0,0],"pin":[12,24],
+            "drawing":{"color":"#4936ca","points":[[12,24],[32,24]]}
+        });
+        for element in [legacy, drawing] {
+            let input = json!({"width":800,"height":600,"elements":[element]});
+            let context: Context = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(serde_json::to_value(context).unwrap(), input);
+        }
+    }
+}

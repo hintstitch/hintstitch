@@ -172,7 +172,7 @@ paths:
               required: [comment]
               properties:
                 comment: {type: string, description: May be empty when a screenshot or element annotation is included.}
-                context: {type: string, description: "JSON-encoded viewport width and height in CSS pixels, optional app (an application-supplied JSON object), and up to 64 elements with tag, note and viewport bounds [left, top, width, height]. Optional pin [x, y] and drawing (hex color and 2–256 ordered [x, y] points) use CSS pixels relative to the captured viewport."}
+                context: {type: string, description: "JSON-encoded viewport width and height in CSS pixels, optional app (an application-supplied JSON object), and up to 64 elements with tag, note and viewport bounds [left, top, width, height]. When session responses advertise Hintstitch-Annotation-Version 1, optional pin [x, y] and drawing (hex color and 2–256 ordered [x, y] points) use CSS pixels relative to the captured viewport."}
                 path: {type: string, maxLength: 2048, description: URL pathname without query or fragment.}
                 buildId: {type: string, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$", description: CI-registered identifier embedded in the running build.}
                 screenshot: {type: string, format: binary, description: Static PNG up to 4 MiB and four million pixels.}
