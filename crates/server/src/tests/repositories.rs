@@ -351,12 +351,24 @@ async fn verify_build_upload_and_chat(endpoint: &str) {
     use std::process::Command;
     let payloads = Arc::new(Mutex::new(Vec::new()));
     let recorded = payloads.clone();
+    let fallback_started = Arc::new(tokio::sync::Notify::new());
+    let finish_fallback = Arc::new(tokio::sync::Notify::new());
+    let gates = (fallback_started.clone(), finish_fallback.clone());
     let provider=Router::new().fallback(post(move |uri:axum::http::Uri,Json(body):Json<Value>| {
         let recorded=recorded.clone();
+        let (entered,release)=gates.clone();
         async move {
             let text=body.to_string();
             let wants_read=body.get("tools").is_some() && !text.contains("visual only") && !text.contains("marker-build-");
-            recorded.lock().unwrap().push(body);
+            if text.contains("fallback lease probe") {
+                if body.get("tools").is_some(){
+                    return (StatusCode::BAD_REQUEST,Json(json!({"error":"unsupported tools"})));
+                }
+                entered.notify_one();
+                release.notified().await;
+            }else{
+                recorded.lock().unwrap().push(body);
+            }
             let args=json!({"action":"read","query":"settings.txt"});
             let answer="Thanks for reporting.";
             let reply=if uri.path().ends_with("/messages") {
@@ -369,7 +381,7 @@ async fn verify_build_upload_and_chat(endpoint: &str) {
                 let message=if wants_read{json!({"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"inspect_build","arguments":args.to_string()}}]})}else{json!({"role":"assistant","content":answer})};
                 json!({"choices":[{"message":message}]})
             };
-            Json(reply)
+            (StatusCode::OK,Json(reply))
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -512,6 +524,64 @@ async fn verify_build_upload_and_chat(endpoint: &str) {
             200
         );
     }
+    let SubmitResult::Accepted(probe) = store
+        .submit_build(
+            Submission::new(&visitor, "fallback-probe", "fallback lease probe").unwrap(),
+            "/",
+            None,
+            None,
+            Some("build-a"),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a pinned report")
+    };
+    let probe_path = format!("/feedback/v1/projects/{PROJECT_A}/feedback/{probe}/assistant");
+    let ask = || {
+        request(
+            &app,
+            &probe_path,
+            Some(json!({"turn":0,"body":""})),
+            "visitor",
+            "app.test",
+        )
+    };
+    let retry = async {
+        fallback_started.notified().await;
+        assert_eq!(ask().await.0, 429);
+        finish_fallback.notify_one();
+    };
+    let (answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::join!(ask(), retry)
+    })
+    .await
+    .unwrap();
+    assert_eq!(answer.0, 200);
+    assert_eq!(ask().await.0, 200);
+    let legacy_marker = "curated content outside the deployment";
+    let approval = signed(
+        &store,
+        PROJECT_A,
+        draft(&secrets::token(), "docs/legacy.md", legacy_marker, None),
+    );
+    assert_eq!(
+        approve(&app, &repository_path(PROJECT_A), approval).await,
+        204
+    );
+    let SubmitResult::Accepted(unkeyed) = store
+        .submit_build(
+            Submission::new(&visitor, "unkeyed", "Which build?").unwrap(),
+            "/",
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected an unkeyed report")
+    };
     let question = |turn| Some(json!({"turn":turn,"body":"Please explain."}));
     assert_eq!(
         request(&app, &original, question(1), "visitor", "app.test")
@@ -537,8 +607,22 @@ async fn verify_build_upload_and_chat(endpoint: &str) {
             .0,
         200
     );
+    let path = format!("/feedback/v1/projects/{PROJECT_A}/feedback/{unkeyed}/assistant");
+    assert_eq!(
+        request(
+            &app,
+            &path,
+            Some(json!({"turn":0,"body":""})),
+            "visitor",
+            "app.test"
+        )
+        .await
+        .0,
+        200
+    );
     let requests = payloads.lock().unwrap();
-    assert_eq!(requests.len(), 9);
+    assert_eq!(requests.len(), 10);
+    assert!(!requests.last().unwrap().to_string().contains(legacy_marker));
     for (i, payload) in requests.iter().enumerate() {
         let text = payload.to_string();
         assert_eq!(text.contains("marker-build-a"), i == 1 || i == 7);

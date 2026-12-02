@@ -259,3 +259,53 @@ async fn disconnect_drains_dispatch_and_rejects_buffered_source() {
     assert!(build_mode);
     service.abort();
 }
+
+// Hold the same unique key that publication inserts just after validating the
+// connection for the second time. This places the uploader inside its write
+// transaction and exercises the PostgreSQL row lock against a real DELETE.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_disconnect_waits_for_an_authenticated_upload() {
+    let f = Arc::new(Fixture::new().await);
+    let token = f.connection(Method::POST).await;
+    let mut blocker = f.store.db.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO reserved_build_keys(project,build_key) VALUES($1,'blocked')")
+        .bind(f.project)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let uploader = f.clone();
+    let upload = tokio::spawn(async move {
+        uploader
+            .upload(&token, "blocked", Body::from(snapshot("A")))
+            .await
+    });
+    let wait_for = |pid: i32, statement: &'static str| {
+        let pool = f.store.db.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(8),async {
+                loop {
+                    let blocked:Option<i32>=sqlx::query_scalar("SELECT pid FROM pg_stat_activity WHERE query LIKE $2 AND $1=ANY(pg_blocking_pids(pid)) LIMIT 1").bind(pid).bind(statement).fetch_optional(&pool).await.unwrap();
+                    if let Some(pid)=blocked{return pid}
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.unwrap()
+        }
+    };
+    let writer_pid = wait_for(pid, "INSERT INTO reserved_build_keys%").await;
+    let admin = f.clone();
+    let disconnect = tokio::spawn(async move { admin.connection(Method::DELETE).await });
+    wait_for(writer_pid, "DELETE FROM source_connections%").await;
+    blocker.rollback().await.unwrap();
+    assert_eq!(upload.await.unwrap(), 201);
+    disconnect.await.unwrap();
+    let fresh = f.connection(Method::POST).await;
+    assert_eq!(
+        f.upload(&fresh, "blocked", Body::from(snapshot("B"))).await,
+        409
+    );
+}
