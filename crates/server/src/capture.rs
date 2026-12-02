@@ -16,6 +16,17 @@ pub struct Element {
     pub tag: String,
     pub note: String,
     pub bounds: [i32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<[i32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Drawing>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawing {
+    pub color: String,
+    pub points: Vec<[i32; 2]>,
 }
 
 pub async fn parse(
@@ -78,6 +89,12 @@ pub async fn parse(
                             || e.note.chars().count() > 1024
                             || e.bounds[2] < 0
                             || e.bounds[3] < 0
+                            || e.drawing.as_ref().is_some_and(|d| {
+                                !(2..=256).contains(&d.points.len())
+                                    || d.color.len() != 7
+                                    || !d.color.starts_with('#')
+                                    || !d.color.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+                            })
                     })
                 {
                     return Err(INVALID);
@@ -142,4 +159,24 @@ fn validate(bytes: &[u8]) -> Result<Vec<u8>, Error> {
             .map_err(|_| INVALID)?;
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Context;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_and_extended_annotation_metadata_round_trip() {
+        let legacy = json!({"tag":"button","note":"Check this","bounds":[10,20,30,40]});
+        let drawing = json!({
+            "tag":"Drawing","note":"","bounds":[12,24,0,0],"pin":[12,24],
+            "drawing":{"color":"#4936ca","points":[[12,24],[32,24]]}
+        });
+        for element in [legacy, drawing] {
+            let input = json!({"width":800,"height":600,"elements":[element]});
+            let context: Context = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(serde_json::to_value(context).unwrap(), input);
+        }
+    }
 }

@@ -157,7 +157,11 @@ async fn visitor_cors(
         .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
     response.headers_mut().insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        header::HeaderValue::from_static("Hintstitch-AI-Enabled"),
+        header::HeaderValue::from_static("Hintstitch-AI-Enabled, Hintstitch-Annotation-Version"),
+    );
+    response.headers_mut().insert(
+        header::HeaderName::from_static("hintstitch-annotation-version"),
+        header::HeaderValue::from_static("1"),
     );
     response
         .headers_mut()

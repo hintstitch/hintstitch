@@ -150,6 +150,13 @@ async fn visitor_flow_survives_retries_and_restart() {
     assert_eq!(ok.0, 200);
     assert_eq!(reused.0, 401);
     assert_eq!(ok.1["hintstitch-ai-enabled"], "false");
+    assert_eq!(ok.1["hintstitch-annotation-version"], "1");
+    assert!(
+        ok.1["access-control-expose-headers"]
+            .to_str()
+            .unwrap()
+            .contains("Hintstitch-Annotation-Version")
+    );
     assert!(!ok.1.contains_key("set-cookie"));
     let session: Value = serde_json::from_str(&ok.2).unwrap();
     let bearer = session["accessToken"].as_str().unwrap();
