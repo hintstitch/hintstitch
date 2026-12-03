@@ -66,7 +66,7 @@ Caddy obtains and renews the certificate, stores it in the `tls` volume and forw
 
 ## Capacity limits
 
-Email verification is limited to 120 challenges per project per hour and 1,000 per installation per hour, alongside the per-recipient cooldown. Each project accepts 500 reports per rolling day, including up to 50 per visitor. Each project can store up to 10,000 reports and 1 GiB of screenshots. An idempotent retry can still retrieve its receipt after a limit is reached. The server admits two concurrent screenshot decodes per process and the inbox returns 50 reports per page.
+Email verification is limited to 120 challenges per project per hour and 1,000 per installation per hour, alongside the per-recipient cooldown. Each project accepts 500 reports per rolling day, including up to 50 per visitor. Each project can store up to 10,000 reports and 1 GiB of combined screenshot and attachment data. An idempotent retry can still retrieve its receipt after a limit is reached. The server admits two concurrent screenshot decodes per process and the inbox returns 50 reports per page.
 
 ## Verification
 
@@ -83,3 +83,7 @@ For browser tests, place the matching SDK checkout at `../hintstitch-sdk` beside
 The CI browser job checks out the matching SDK revision alongside the server by default. Set the repository variable `HINTSTITCH_SDK_REF` to the matching SDK revision when testing an unreleased pair. Private SDK repositories also require `HINTSTITCH_SDK_READ_TOKEN` with read access. Set `HINTSTITCH_RESTART_TEST=1` locally to include the Compose restart in the browser test.
 
 Set `HINTSTITCH_LIVE_AI_TEST=1` to test an actual model response to the annotated screenshot and a visitor follow-up in the widget. Configure the inference endpoint before running this live test.
+
+## Feedback file rollout
+
+Deploy the migrated server and dashboard before releasing the SDK. Permit 25 MiB request bodies on feedback submission and human reply routes. The database backup includes file bytes. Test restores by downloading a known file and comparing its checksum. A rollback build must recognize the additive migration because SQLx checks migration history at startup. Keep the migration and file rows when reverting application behavior. Files become visible again when a file-capable server is restored.

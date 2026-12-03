@@ -20,6 +20,7 @@ export interface Report {
   finalized: boolean;
 }
 export interface Thread {
+  attachments?: {id:string; message:number|null; name:string; mime:string; size:number}[];
   source?: { build: string; repository: string | null; commit: string | null } | null;
   context?: {
     width: number;
@@ -28,7 +29,7 @@ export interface Thread {
     elements: { tag: string; note: string; bounds: number[] }[];
   } | null;
   report: Report;
-  messages: { kind: string; body: string; created: number }[];
+  messages: { id:number; kind: string; body: string; created: number }[];
 }
 export class HttpError extends Error {
   constructor(public status: number, public code?: string) {
@@ -53,8 +54,8 @@ export async function api<T>(
   const response = await fetch("/team/api/" + path, {
     method,
     credentials: "same-origin",
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body && !(body instanceof FormData) ? { "Content-Type": "application/json" } : {},
+    body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);

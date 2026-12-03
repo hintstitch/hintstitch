@@ -31,6 +31,9 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "png"] }
+zip = { version = "4", default-features = false, features = ["deflate"] }
+roxmltree = "0.20"
 
 [dev-dependencies]
 tempfile = "3"
