@@ -42,6 +42,7 @@ pub fn router(store: Arc<Store>) -> Router {
             "/feedback/v1/projects/{project}/feedback/{report}/handoff",
             post(crate::assistant::handoff),
         )
+        .merge(crate::workspace::board::visitor_routes())
         .route_layer(axum::middleware::from_fn_with_state(
             store.clone(),
             visitor_cors,

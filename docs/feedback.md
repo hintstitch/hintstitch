@@ -8,6 +8,12 @@
 6. The team opens the report in its project inbox, views the evidence, replies or changes the status. A follow-up email links to the conversation. The visitor can answer and view progress without creating a team account.
 7. When working on a fix, a developer can ask Codex or Claude Code to read the finalized report through the [Hintstitch plugin](plugin.md). The assistant can use the visitor’s comments and any attached screenshot to investigate the issue in the repository.
 
+## In-app history and feedback board
+
+Verified visitors can open **My feedback** in the SDK toolbar or through the host application's feedback-list button. The personal history includes previous reports submitted under the same verified email in this project. Open a report to review its conversation, download files, or reply. The board shows updates the project team has explicitly published.
+
+From a report in the team inbox, choose **Publish to feedback board**, write a title and summary suitable for every verified visitor in the project, preview the entry, and publish. The board displays those two fields and the current report status. Use **Edit board entry** to revise it or **Withdraw board entry** to remove it.
+
 ## Session and access boundaries
 
 The project UUID is public. A verified visitor session is scoped to the project and origin. The SDK sends the tab's visitor token directly to the configured server. The widget requests fresh tokens from the app backend for signed-in visitors. Visitors using email codes verify again when their session expires.

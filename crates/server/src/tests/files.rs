@@ -100,6 +100,36 @@ async fn file_only_report_and_human_replies_survive_retry_and_restore() {
     };
     assert_eq!(reply().await.status(), 204);
     assert_eq!(reply().await.status(), 204);
+    let history = format!("/feedback/v1/projects/{PROJECT_A}/history/{id}");
+    let messages_path = format!("{history}/messages");
+    let visitor_reply = || {
+        upload(
+            &app,
+            &messages_path,
+            "visitor",
+            &[("draft", "historyreply")],
+            "more.csv",
+            "x,y",
+        )
+    };
+    assert_eq!(visitor_reply().await.status(), 204);
+    assert_eq!(visitor_reply().await.status(), 204);
+    let (status, _, detail) = request(&app, &history, None, "visitor", "app.test").await;
+    assert_eq!(status, 200);
+    let detail: Value = serde_json::from_str(&detail).unwrap();
+    let file = detail["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "more.csv")
+        .unwrap();
+    let file_path = format!("{history}/files/{}", file["id"].as_str().unwrap());
+    assert_eq!(
+        request(&app, &file_path, None, "visitor", "app.test")
+            .await
+            .2,
+        "x,y"
+    );
     let private = format!("/feedback/reports/{id}");
     sqlx::query("UPDATE reports SET link_digest=$1 WHERE id=$2")
         .bind(crate::secrets::hash("private"))
@@ -137,7 +167,7 @@ async fn file_only_report_and_human_replies_survive_retry_and_restore() {
     let (_, _, json) = request(&app, &root, None, team, "team.localhost").await;
     let detail: Value = serde_json::from_str(&json).unwrap();
     let files = detail["attachments"].as_array().unwrap();
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 4);
     let file = files.iter().find(|f| f["name"] == "example.csv").unwrap();
     assert!(
         detail["messages"]
@@ -156,7 +186,7 @@ async fn file_only_report_and_human_replies_survive_retry_and_restore() {
         assert_eq!(body, "1,2");
     }
     // Fill the budget through metadata so the test need not allocate a GiB.
-    sqlx::query("UPDATE feedback_files SET size = 1073741824-14 WHERE name='sample.csv'")
+    sqlx::query("UPDATE feedback_files SET size = 1073741824-17 WHERE name='sample.csv'")
         .execute(&store.db)
         .await
         .unwrap();
