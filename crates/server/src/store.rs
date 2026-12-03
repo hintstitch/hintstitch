@@ -238,6 +238,18 @@ impl Store {
         context: Option<&str>,
         build: Option<&str>,
     ) -> Result<SubmitResult> {
+        self.submit_files(submission, path, png, context, build, &[])
+            .await
+    }
+    pub async fn submit_files(
+        &self,
+        submission: Submission<'_>,
+        path: &str,
+        png: Option<&[u8]>,
+        context: Option<&str>,
+        build: Option<&str>,
+        files: &[crate::files::File],
+    ) -> Result<SubmitResult> {
         let visitor = submission.visitor;
         let mut tx = self.begin_write().await?;
         type StoredCapture = (
@@ -257,7 +269,8 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((id, comment, saved_path, saved_png, saved_context, saved_build)) = previous {
-            if build != saved_build.as_deref()
+            if !crate::files::matches(&mut tx, &id, None, files).await?
+                || build != saved_build.as_deref()
                 || context != saved_context.as_deref()
                 || path != saved_path
                 || png != saved_png.as_deref()
@@ -281,17 +294,8 @@ impl Store {
         if daily_visitor >= 50 || daily_project >= 500 || total >= 10_000 {
             return Ok(SubmitResult::Limited);
         }
-        if let Some(bytes) = png {
-            let stored: i64 = sqlx::query_scalar(
-                "SELECT coalesce(sum(length(png)),0) FROM attachments
-                 JOIN reports ON reports.id=attachments.report WHERE reports.project=$1",
-            )
-            .bind(visitor.project)
-            .fetch_one(&mut *tx)
-            .await?;
-            if stored + bytes.len() as i64 > 1024 * 1024 * 1024 {
-                return Ok(SubmitResult::Limited);
-            }
+        if !crate::files::fits(&mut tx, visitor.project, png.map_or(0, |b| b.len()), files).await? {
+            return Ok(SubmitResult::Limited);
         }
         let id = secrets::token();
         let token = secrets::token();
@@ -319,6 +323,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
+        crate::files::save(&mut tx, &id, None, files).await?;
         if self.ai_endpoint.is_none() {
             crate::assistant::record_handoff(&mut tx, &id).await?;
         }

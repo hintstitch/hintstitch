@@ -30,7 +30,9 @@ pub fn router(store: Arc<Store>) -> Router {
         )
         .route(
             "/feedback/v1/projects/{project}/feedback",
-            post(submit).layer(DefaultBodyLimit::max(5 * 1024 * 1024)),
+            post(submit)
+                .layer(DefaultBodyLimit::max(crate::files::REQUEST_LIMIT))
+                .layer(axum::middleware::from_fn(crate::files::observe_upload)),
         )
         .route(
             "/feedback/v1/projects/{project}/feedback/{report}/assistant",
@@ -157,7 +159,9 @@ async fn visitor_cors(
         .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
     response.headers_mut().insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        header::HeaderValue::from_static("Hintstitch-AI-Enabled, Hintstitch-Annotation-Version"),
+        header::HeaderValue::from_static(
+            "Hintstitch-AI-Enabled, Hintstitch-Annotation-Version, Hintstitch-Attachment-Version",
+        ),
     );
     response.headers_mut().insert(
         header::HeaderName::from_static("hintstitch-annotation-version"),
@@ -266,7 +270,14 @@ async fn verify(
         Verification::Invalid => Err(UNAUTHORIZED),
         Verification::Limited => Err(LIMITED),
         Verification::Session(token) => Ok((
-            [capability(&store), (header::CACHE_CONTROL, "no-store")],
+            [
+                (
+                    header::HeaderName::from_static("hintstitch-attachment-version"),
+                    "1",
+                ),
+                capability(&store),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
             Json(json!({"accessToken":token})),
         )
             .into_response()),
@@ -290,7 +301,14 @@ async fn session(
     visitor(&store, &project, &headers).await?;
     Ok((
         StatusCode::NO_CONTENT,
-        [(header::CACHE_CONTROL, "no-store"), capability(&store)],
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            capability(&store),
+            (
+                header::HeaderName::from_static("hintstitch-attachment-version"),
+                "1",
+            ),
+        ],
     )
         .into_response())
 }
@@ -314,7 +332,7 @@ async fn submit(
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .is_some_and(|v| v.starts_with("multipart/form-data"));
-    let (body, path, png, context, build) = if is_capture {
+    let (body, path, png, context, build, files) = if is_capture {
         crate::capture::parse(req).await?
     } else {
         let bytes = axum::body::to_bytes(req.into_body(), 128 * 1024)
@@ -328,13 +346,16 @@ async fn submit(
             None,
             None,
             None,
+            Vec::new(),
         )
     };
     let submission = Submission::with_attachment(
         &visitor,
         key,
         &body.comment,
-        png.is_some() || context.as_ref().is_some_and(|c| !c.elements.is_empty()),
+        !files.is_empty()
+            || png.is_some()
+            || context.as_ref().is_some_and(|c| !c.elements.is_empty()),
     )
     .map_err(|_| INVALID)?;
     let context = context
@@ -343,12 +364,13 @@ async fn submit(
         .map_err(internal)?;
     let result = if is_capture {
         store
-            .submit_build(
+            .submit_files(
                 submission,
                 &path,
                 png.as_deref(),
                 context.as_deref(),
                 build.as_deref(),
+                &files,
             )
             .await
     } else {

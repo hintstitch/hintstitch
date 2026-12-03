@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     Form, Json, Router,
-    extract::{FromRequestParts, OriginalUri, Path, State},
+    extract::{DefaultBodyLimit, FromRequest, FromRequestParts, OriginalUri, Path, Request, State},
     http::{HeaderMap, StatusCode, Uri, header, request::Parts},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post, put},
@@ -40,13 +40,26 @@ pub fn routes() -> Router<Db> {
             get(detail).patch(status),
         )
         .route("/team/api/projects/{p}/reports/{r}/image", get(team_image))
-        .route("/team/api/projects/{p}/reports/{r}/messages", post(reply))
+        .route(
+            "/team/api/projects/{p}/reports/{r}/messages",
+            post(reply)
+                .layer(DefaultBodyLimit::max(crate::files::REQUEST_LIMIT))
+                .layer(axum::middleware::from_fn(crate::files::observe_upload)),
+        )
         .route("/feedback/open", get(open_link).post(exchange_link))
         .route(
             "/feedback/reports/{token}",
-            get(public_report).post(public_reply),
+            get(public_report)
+                .post(public_reply)
+                .layer(DefaultBodyLimit::max(crate::files::REQUEST_LIMIT))
+                .layer(axum::middleware::from_fn(crate::files::observe_upload)),
         )
         .route("/feedback/reports/{token}/image", get(public_image))
+        .route(
+            "/team/api/projects/{p}/reports/{r}/files/{id}",
+            get(team_file),
+        )
+        .route("/feedback/reports/{token}/files/{id}", get(public_file))
         .layer(axum::middleware::map_response(
             |mut response: Response| async move {
                 response
@@ -419,6 +432,7 @@ async fn inbox(
 }
 #[derive(Serialize, sqlx::FromRow)]
 struct Message {
+    id: i64,
     kind: String,
     body: String,
     created: i64,
@@ -432,7 +446,7 @@ async fn conversation(s: &Store, p: Uuid, r: &str) -> Api<(Report, Vec<Message>)
         .map_err(internal)?
         .ok_or(MISSING)?;
     let messages =
-        sqlx::query_as("SELECT kind,body,created FROM messages WHERE report=$1 ORDER BY id")
+        sqlx::query_as("SELECT id,kind,body,created FROM messages WHERE report=$1 ORDER BY id")
             .bind(r)
             .fetch_all(&s.db)
             .await
@@ -457,7 +471,7 @@ async fn detail(State(s): App, t: Team, Path((p, r)): Path<(Uuid, String)>) -> A
     let (build,repository,commit):(Option<String>,Option<String>,Option<String>)=sqlx::query_as("SELECT r.build_key,c.repository,b.commit_id FROM reports r LEFT JOIN source_builds b ON b.id=r.source_build LEFT JOIN source_connections c ON c.project=b.project WHERE r.id=$1 AND r.project=$2").bind(&r).bind(p).fetch_one(&s.db).await.map_err(internal)?;
     let source = build.map(|key| json!({"build":key,"repository":repository,"commit":commit}));
     Ok(Json(
-        json!({ "source":source,"report":report,"messages":messages,"context":report_context(&s,p,&r).await? }),
+        json!({ "attachments":file_list(&s,&r).await?,"source":source,"report":report,"messages":messages,"context":report_context(&s,p,&r).await? }),
     ))
 }
 #[derive(Deserialize)]
@@ -510,13 +524,128 @@ async fn team_image(State(s): App, t: Team, Path((p, r)): Path<(Uuid, String)>) 
     image(&s, p, &r).await
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+struct FileInfo {
+    id: String,
+    message: Option<i64>,
+    name: String,
+    mime: String,
+    size: i64,
+}
+async fn file_list(s: &Store, r: &str) -> Api<Vec<FileInfo>> {
+    sqlx::query_as(
+        "SELECT id,message,name,mime,size FROM feedback_files WHERE report=$1 ORDER BY message,position",
+    )
+    .bind(r)
+    .fetch_all(&s.db)
+    .await
+    .map_err(internal)
+}
+async fn download(s: &Store, p: Uuid, r: &str, id: &str) -> Api<Response> {
+    let (name, mime, bytes): (String, String, Vec<u8>) = sqlx::query_as(
+        "SELECT name,mime,content FROM feedback_files f JOIN reports r ON r.id=f.report
+         WHERE f.id=$1 AND f.report=$2 AND r.project=$3",
+    )
+    .bind(id)
+    .bind(r)
+    .bind(p)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(internal)?
+    .ok_or(MISSING)?;
+    let encoded: String = url::form_urlencoded::byte_serialize(name.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let disposition = format!("attachment; filename*=UTF-8''{encoded}");
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.as_str()),
+            (header::CONTENT_DISPOSITION, disposition.as_str()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, "sandbox"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+async fn team_file(
+    State(s): App,
+    t: Team,
+    Path((p, r, id)): Path<(Uuid, String, String)>,
+) -> Api<Response> {
+    t.project(&s, p).await?;
+    download(&s, p, &r, &id).await
+}
+async fn public_file(
+    State(s): App,
+    Path((token, id)): Path<(String, String)>,
+    OriginalUri(uri): OriginalUri,
+    h: HeaderMap,
+) -> Api<Response> {
+    let (p, r) = resolve(&s, &token, &h, &uri, false).await?;
+    download(&s, p, &r, &id).await
+}
+
+fn multipart(req: &Request) -> bool {
+    req.headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("multipart/form-data"))
+}
+async fn multipart_reply(req: Request) -> Api<(Reply, Option<String>, Vec<crate::files::File>)> {
+    let mut form = axum::extract::Multipart::from_request(req, &())
+        .await
+        .map_err(|_| INVALID)?;
+    let (mut body, mut draft, mut signature) = (None, None, None);
+    let mut files = Vec::new();
+    while let Some(field) = form
+        .next_field()
+        .await
+        .map_err(|e| Error(e.status(), "invalid_request"))?
+    {
+        match field.name() {
+            Some("attachments") => crate::files::collect(&mut files, field).await?,
+            Some("body") if body.is_none() => body = Some(field.text().await.map_err(|_| INVALID)?),
+            Some("draft") if draft.is_none() => {
+                draft = Some(field.text().await.map_err(|_| INVALID)?)
+            }
+            Some("signature") if signature.is_none() => {
+                signature = Some(field.text().await.map_err(|_| INVALID)?)
+            }
+            _ => return Err(INVALID),
+        }
+    }
+    Ok((
+        Reply {
+            body: body.unwrap_or_default(),
+            draft: draft.ok_or(INVALID)?,
+        },
+        signature,
+        files,
+    ))
+}
+async fn bounded(req: Request) -> Api<Request> {
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, 128 * 1024)
+        .await
+        .map_err(|_| Error(StatusCode::PAYLOAD_TOO_LARGE, "invalid_request"))?;
+    Ok(Request::from_parts(parts, bytes.into()))
+}
+
 #[derive(Deserialize)]
 struct Reply {
     body: String,
     draft: String,
 }
-async fn add_message(s: &Store, p: Uuid, r: &str, team: Option<&Team>, input: Reply) -> Api<()> {
-    if !hintstitch_core::valid_reply(&input.body, &input.draft) {
+async fn add_message(
+    s: &Store,
+    p: Uuid,
+    r: &str,
+    team: Option<&Team>,
+    input: Reply,
+    files: &[crate::files::File],
+) -> Api<()> {
+    if !hintstitch_core::valid_reply_with_files(&input.body, !files.is_empty(), &input.draft) {
         return Err(INVALID);
     }
     let mut tx = s.begin_write().await.map_err(internal)?;
@@ -530,8 +659,8 @@ async fn add_message(s: &Store, p: Uuid, r: &str, team: Option<&Team>, input: Re
     let (kind, author) = team
         .map(|t| ("Team", t.email.as_str()))
         .unwrap_or(("Visitor", email.as_str()));
-    let saved: Option<String> = sqlx::query_scalar(
-        "SELECT body FROM messages WHERE report=$1 AND kind=$2 AND author=$3 AND draft=$4",
+    let saved: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id,body FROM messages WHERE report=$1 AND kind=$2 AND author=$3 AND draft=$4",
     )
     .bind(r)
     .bind(kind)
@@ -540,8 +669,12 @@ async fn add_message(s: &Store, p: Uuid, r: &str, team: Option<&Team>, input: Re
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    if let Some(saved) = saved {
-        return if saved == input.body {
+    if let Some((id, saved)) = saved {
+        return if saved == input.body
+            && crate::files::matches(&mut tx, r, Some(id), files)
+                .await
+                .map_err(internal)?
+        {
             Ok(())
         } else {
             Err(Error(StatusCode::CONFLICT, "idempotency_conflict"))
@@ -557,9 +690,15 @@ async fn add_message(s: &Store, p: Uuid, r: &str, team: Option<&Team>, input: Re
     if replies >= MAX_REPLIES_PER_KIND {
         return Err(Error(StatusCode::CONFLICT, "conversation_limit_reached"));
     }
+    if !crate::files::fits(&mut tx, p, 0, files)
+        .await
+        .map_err(internal)?
+    {
+        return Err(LIMITED);
+    }
     let time = now();
-    sqlx::query(
-        "INSERT INTO messages(report,author,kind,body,created,draft) VALUES($1,$2,$3,$4,$5,$6)",
+    let id:i64=sqlx::query_scalar(
+        "INSERT INTO messages(report,author,kind,body,created,draft) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
     )
     .bind(r)
     .bind(author)
@@ -567,9 +706,12 @@ async fn add_message(s: &Store, p: Uuid, r: &str, team: Option<&Team>, input: Re
     .bind(input.body)
     .bind(time)
     .bind(input.draft)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
+    crate::files::save(&mut tx, r, Some(id), files)
+        .await
+        .map_err(internal)?;
     if team.is_some() {
         let token = secrets::token();
         sqlx::query("INSERT INTO conversation_links VALUES($1,$2,$3)")
@@ -603,10 +745,22 @@ async fn reply(
     State(s): App,
     t: Team,
     Path((p, r)): Path<(Uuid, String)>,
-    Json(input): Json<Reply>,
+    req: Request,
 ) -> Api<StatusCode> {
     t.project(&s, p).await?;
-    add_message(&s, p, &r, Some(&t), input).await?;
+    let (input, files) = if multipart(&req) {
+        let (input, _, files) = multipart_reply(req).await?;
+        (input, files)
+    } else {
+        (
+            Json::<Reply>::from_request(bounded(req).await?, &())
+                .await
+                .map_err(|e| Error(e.status(), "invalid_request"))?
+                .0,
+            Vec::new(),
+        )
+    };
+    add_message(&s, p, &r, Some(&t), input, &files).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 // Browser fragments stay out of HTTP request targets. Exchange the emailed
@@ -711,18 +865,9 @@ async fn public_reply(
     Path(token): Path<String>,
     OriginalUri(uri): OriginalUri,
     h: HeaderMap,
-    Form(input): Form<VisitorReply>,
-) -> Api<Redirect> {
+    req: Request,
+) -> Api<Response> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    let signature = URL_SAFE_NO_PAD
-        .decode(input.signature)
-        .map_err(|_| FORBIDDEN)?;
-    if !s
-        .secrets
-        .verify(&format!("report-form/{token}"), &input.draft, &signature)
-    {
-        return Err(FORBIDDEN);
-    }
     // Native forms under no-referrer submit an opaque Origin in Chromium.
     // The signed per-form nonce also binds these requests to the private report.
     let opaque = h.get(header::ORIGIN).is_some_and(|v| v == "null");
@@ -731,18 +876,40 @@ async fn public_reply(
         headers.remove(header::ORIGIN);
     }
     let (p, r) = resolve(&s, &token, &headers, &uri, !opaque).await?;
-    add_message(
-        &s,
-        p,
-        &r,
-        None,
-        Reply {
-            body: input.body,
-            draft: input.draft,
-        },
-    )
-    .await?;
-    Ok(Redirect::to(&format!("/feedback/reports/{token}")))
+    let (input, signature, files) = if multipart(&req) {
+        match multipart_reply(req).await {
+            Ok(parsed) => parsed,
+            Err(error) => return Ok(reply_error(error)),
+        }
+    } else {
+        let Form(v) = Form::<VisitorReply>::from_request(bounded(req).await?, &())
+            .await
+            .map_err(|e| Error(e.status(), "invalid_request"))?;
+        (
+            Reply {
+                body: v.body,
+                draft: v.draft,
+            },
+            Some(v.signature),
+            Vec::new(),
+        )
+    };
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature.ok_or(FORBIDDEN)?)
+        .map_err(|_| FORBIDDEN)?;
+    if !s
+        .secrets
+        .verify(&format!("report-form/{token}"), &input.draft, &signature)
+    {
+        return Err(FORBIDDEN);
+    }
+    if let Err(error) = add_message(&s, p, &r, None, input, &files).await {
+        return Ok(reply_error(error));
+    }
+    Ok(Redirect::to(&format!("/feedback/reports/{token}")).into_response())
+}
+fn reply_error(error: Error) -> Response {
+    (error.0,Html("<main><h1>Reply could not be sent</h1><p>Go back to your report, check the text and file limits, and select your files again if needed.</p></main>")).into_response()
 }
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -760,12 +927,34 @@ async fn public_report(
         result=>result?,
     };
     let (report, thread) = conversation(&s, p, &r).await?;
+    let files = file_list(&s, &r).await?;
+    let render_files = |message: Option<i64>| {
+        files
+            .iter()
+            .filter(|f| f.message == message)
+            .map(|f| {
+                let href = format!("/feedback/reports/{token}/files/{}", f.id);
+                let preview = if f.mime.starts_with("image/") {
+                    format!("<img loading=lazy width=160 alt='Attached image' src='{href}'>")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "<p>{preview}<a href='{href}' download>{}</a> ({} bytes)</p>",
+                    escape(&f.name),
+                    f.size
+                )
+            })
+            .collect::<String>()
+    };
+    let original_files = render_files(None);
     let mut messages = String::new();
     for m in thread {
         messages.push_str(&format!(
-            "<article><strong>{}</strong><p>{}</p></article>",
+            "<article><strong>{}</strong><p>{}</p>{}</article>",
             escape(&m.kind),
-            escape(&m.body)
+            escape(&m.body),
+            render_files(Some(m.id))
         ));
     }
     let mut annotations = String::new();
@@ -791,10 +980,12 @@ async fn public_report(
     let draft = secrets::token();
     let signature =
         URL_SAFE_NO_PAD.encode(s.secrets.verifier(&format!("report-form/{token}"), &draft));
+    let nonce = secrets::token();
+    let script = include_str!("public_files.js");
     let html = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Your feedback · Hintstitch</title><style>body{{font:16px/1.5 system-ui;color:#202137;background:#f6f7fb;margin:0}}main{{max-width:700px;margin:auto;padding:36px 20px}}article,form{{background:white;border:1px solid #dddde8;border-radius:12px;padding:20px;margin:16px 0}}p{{white-space:pre-wrap;overflow-wrap:anywhere}}img,textarea{{max-width:100%}}textarea{{display:block;width:95%;min-height:80px;padding:8px}}button{{background:#4937cf;color:white;border:0;border-radius:6px;padding:10px 18px;margin-top:12px}}</style><main><b>Hintstitch</b><h1>Your feedback</h1><small>{date} · {}</small><article><p>{}</p>{picture}{annotations}</article>{messages}<form method=post><label>Your reply<textarea name=body required maxlength=16384></textarea></label><input type=hidden name=signature value='{signature}'><input type=hidden name=draft value='{draft}'><button>Send reply</button></form></main></html>",
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Your feedback · Hintstitch</title><style>body{{font:16px/1.5 system-ui;color:#202137;background:#f6f7fb;margin:0}}main{{max-width:700px;margin:auto;padding:36px 20px}}article,form{{background:white;border:1px solid #dddde8;border-radius:12px;padding:20px;margin:16px 0}}p{{white-space:pre-wrap;overflow-wrap:anywhere}}img,textarea{{max-width:100%}}textarea{{display:block;width:95%;min-height:80px;padding:8px}}button{{background:#4937cf;color:white;border:0;border-radius:6px;padding:10px 18px;margin-top:12px}}</style><main><b>Hintstitch</b><h1>Your feedback</h1><small>{date} · {}</small><article><p>{}</p>{picture}{annotations}{original_files}</article>{messages}<form method=post enctype=multipart/form-data><label>Your reply<textarea name=body maxlength=16384></textarea></label><label>Attach files <input type=file name=attachments multiple accept='.png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.txt,.csv'></label><ul id=selected-files></ul><small>PNG, JPEG, WebP, PDF, DOCX, XLSX, TXT or CSV. Up to 5 files, 10 MiB each, 20 MiB total. Files are shared as originals.</small><input type=hidden name=signature value='{signature}'><input type=hidden name=draft value='{draft}'><button>Send reply</button></form></main><script nonce='{nonce}'>{script}</script></html>",
         escape(&report.status),
         escape(&report.comment)
     );
-    Ok(([(header::CONTENT_SECURITY_POLICY,"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")],Html(html)).into_response())
+    Ok(([(header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; script-src 'nonce-{nonce}'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"))],Html(html)).into_response())
 }

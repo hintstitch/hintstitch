@@ -38,6 +38,7 @@ pub async fn parse(
         Option<Vec<u8>>,
         Option<Context>,
         Option<String>,
+        Vec<crate::files::File>,
     ),
     Error,
 > {
@@ -47,12 +48,14 @@ pub async fn parse(
     let (mut comment, mut path, mut png) = (None, None, None);
     let mut context = None;
     let mut build = None;
+    let mut files = Vec::new();
     while let Some(field) = form
         .next_field()
         .await
         .map_err(|e| Error(e.status(), "invalid_request"))?
     {
         match field.name() {
+            Some("attachments") => crate::files::collect(&mut files, field).await?,
             Some("comment") if comment.is_none() => {
                 comment = Some(field.text().await.map_err(|_| INVALID)?)
             }
@@ -131,6 +134,7 @@ pub async fn parse(
         png,
         context,
         build,
+        files,
     ))
 }
 

@@ -3,6 +3,7 @@ mod build_source;
 mod capture;
 mod config;
 mod database;
+mod files;
 mod http;
 mod identity;
 mod mail;

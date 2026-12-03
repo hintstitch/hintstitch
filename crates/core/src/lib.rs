@@ -87,7 +87,10 @@ pub trait FeedbackStore {
 pub const REPORT_STATUSES: [&str; 3] = ["Open", "In progress", "Resolved"];
 
 pub fn valid_reply(body: &str, draft: &str) -> bool {
-    !body.trim().is_empty()
+    valid_reply_with_files(body, false, draft)
+}
+pub fn valid_reply_with_files(body: &str, has_files: bool, draft: &str) -> bool {
+    (has_files || !body.trim().is_empty())
         && body.len() <= 16 * 1024
         && !draft.is_empty()
         && draft.len() <= 256

@@ -128,6 +128,9 @@ paths:
                 properties:
                   accessToken: {type: string}
           headers:
+            Hintstitch-Attachment-Version:
+              description: Version 1 accepts optional feedback files.
+              schema: {type: string, enum: ['1']}
             Hintstitch-AI-Enabled:
               schema: {type: boolean}
         '401':
@@ -146,6 +149,9 @@ paths:
         '204':
           description: This visitor session is valid for this project.
           headers:
+            Hintstitch-Attachment-Version:
+              description: Version 1 accepts optional feedback files.
+              schema: {type: string, enum: ['1']}
             Hintstitch-AI-Enabled:
               schema: {type: boolean}
         '401':
@@ -171,10 +177,15 @@ paths:
               type: object
               required: [comment]
               properties:
-                comment: {type: string, description: May be empty when a screenshot or element annotation is included.}
+                comment: {type: string, description: May be empty when a file, screenshot or element annotation is included.}
                 context: {type: string, description: "JSON-encoded viewport width and height in CSS pixels, optional app (an application-supplied JSON object), and up to 64 elements with tag, note and viewport bounds [left, top, width, height]. When session responses advertise Hintstitch-Annotation-Version 1, optional pin [x, y] and drawing (hex color and 2–256 ordered [x, y] points) use CSS pixels relative to the captured viewport."}
                 path: {type: string, maxLength: 2048, description: URL pathname without query or fragment.}
                 buildId: {type: string, maxLength: 128, pattern: "^[A-Za-z0-9._-]+$", description: CI-registered identifier embedded in the running build.}
+                attachments:
+                  type: array
+                  maxItems: 5
+                  description: Repeated file parts, up to 10 MiB each and 20 MiB total. PNG, JPEG, WebP, PDF, DOCX, XLSX, TXT and CSV.
+                  items: {type: string, format: binary}
                 screenshot: {type: string, format: binary, description: Static PNG up to 4 MiB and four million pixels.}
           application/json:
             schema:
