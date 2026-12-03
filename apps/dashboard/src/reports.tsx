@@ -15,6 +15,33 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { api, useResource, date, type Report, type Thread } from "./data";
 import { ErrorLine, Form } from "./forms";
+function BoardPublication({ path, publication, refresh }: {
+  path: string; publication: Thread["publication"]; refresh: () => Promise<void>;
+}) {
+  const [title, setTitle] = useState(publication?.title ?? "");
+  const [summary, setSummary] = useState(publication?.summary ?? "");
+  const [preview, setPreview] = useState(false);
+  return <details>
+    <summary>{publication ? "Edit board entry" : "Publish to feedback board"}</summary>
+    <Form submit={async () => {
+      if (!preview) { setPreview(true); return; }
+      await api(path + "/board", "PUT", { title, summary });
+      setPreview(false);
+      await refresh();
+    }}>{busy => <>
+      {preview ? <section><h3>{title}</h3><p>{summary}</p>
+        <Button type="button" disabled={busy} onClick={() => setPreview(false)}>Edit text</Button>
+      </section> : <>
+        <label>Board title<input required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} /></label>
+        <label>Board summary<Textarea required maxLength={4000} value={summary} onChange={e => setSummary(e.target.value)} /></label>
+      </>}
+      <Button disabled={busy || !title.trim() || !summary.trim()}>{preview ? "Publish to verified users" : "Preview board entry"}</Button>
+    </>}</Form>
+    {publication && <Form submit={async () => { await api(path + "/board", "DELETE"); await refresh(); }}>
+      {busy => <Button disabled={busy}>Withdraw board entry</Button>}
+    </Form>}
+  </details>;
+}
 function Conversation({ path, back }: { path: string; back: () => void }) {
   const thread = useResource<Thread>(path, true, true),
     cache = useQueryClient(),
@@ -56,6 +83,7 @@ function Conversation({ path, back }: { path: string; back: () => void }) {
         </select>
       </header>
       <ErrorLine error={change.error} />
+      {thread.data.publication !== undefined && <BoardPublication key={JSON.stringify(thread.data.publication)} path={path} publication={thread.data.publication} refresh={refresh} />}
       {r.image && (
         <figure>
           <figcaption>

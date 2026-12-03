@@ -1,3 +1,4 @@
+pub(crate) mod board;
 use crate::{
     config::{project_name, valid_origin},
     http::{Error, FORBIDDEN, INVALID, LIMITED, MISSING, UNAUTHORIZED, check_origin, internal},
@@ -33,6 +34,10 @@ pub fn routes() -> Router<Db> {
         .route(
             "/team/api/projects/{p}/members",
             get(members).post(invite).delete(revoke),
+        )
+        .route(
+            "/team/api/projects/{p}/reports/{r}/board",
+            put(board::publish).delete(board::withdraw),
         )
         .route("/team/api/projects/{p}/reports", get(inbox))
         .route(
@@ -471,7 +476,7 @@ async fn detail(State(s): App, t: Team, Path((p, r)): Path<(Uuid, String)>) -> A
     let (build,repository,commit):(Option<String>,Option<String>,Option<String>)=sqlx::query_as("SELECT r.build_key,c.repository,b.commit_id FROM reports r LEFT JOIN source_builds b ON b.id=r.source_build LEFT JOIN source_connections c ON c.project=b.project WHERE r.id=$1 AND r.project=$2").bind(&r).bind(p).fetch_one(&s.db).await.map_err(internal)?;
     let source = build.map(|key| json!({"build":key,"repository":repository,"commit":commit}));
     Ok(Json(
-        json!({ "attachments":file_list(&s,&r).await?,"source":source,"report":report,"messages":messages,"context":report_context(&s,p,&r).await? }),
+        json!({ "attachments":file_list(&s,&r).await?,"publication":board::publication(&s,p,&r).await?,"source":source,"report":report,"messages":messages,"context":report_context(&s,p,&r).await? }),
     ))
 }
 #[derive(Deserialize)]
@@ -488,13 +493,15 @@ async fn status(
     if !hintstitch_core::REPORT_STATUSES.contains(&input.status.as_str()) {
         return Err(INVALID);
     }
-    let updated = sqlx::query("UPDATE reports SET status=$1 WHERE project=$2 AND id=$3")
-        .bind(input.status)
-        .bind(p)
-        .bind(r)
-        .execute(&s.db)
-        .await
-        .map_err(internal)?;
+    let updated =
+        sqlx::query("UPDATE reports SET status=$1,status_updated=$4 WHERE project=$2 AND id=$3")
+            .bind(input.status)
+            .bind(p)
+            .bind(r)
+            .bind(now())
+            .execute(&s.db)
+            .await
+            .map_err(internal)?;
     if updated.rows_affected() == 0 {
         return Err(MISSING);
     }
@@ -989,3 +996,6 @@ async fn public_report(
     );
     Ok(([(header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; script-src 'nonce-{nonce}'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"))],Html(html)).into_response())
 }
+
+#[cfg(test)]
+mod board_tests;
