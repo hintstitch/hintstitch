@@ -2,7 +2,7 @@ use crate::{
     database::Connection,
     http::{Error, INVALID, LIMITED},
 };
-use axum::{extract::multipart::Field, http::StatusCode};
+use axum::{extract::multipart::Field, http::StatusCode, response::IntoResponse};
 use std::io::{Cursor, Read};
 use uuid::Uuid;
 
@@ -28,8 +28,23 @@ pub async fn observe_upload(
     {
         return next.run(req).await;
     }
+    // Bound the entire request lifetime, including buffered files waiting for a DB write.
+    static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    handle_upload(&UPLOADS, std::time::Duration::from_secs(120), next.run(req)).await
+}
+
+async fn handle_upload(
+    slots: &tokio::sync::Semaphore,
+    deadline: std::time::Duration,
+    handler: impl Future<Output = axum::response::Response>,
+) -> axum::response::Response {
+    let Ok(_permit) = slots.try_acquire() else {
+        return LIMITED.into_response();
+    };
     let started = std::time::Instant::now();
-    let response = next.run(req).await;
+    let response = tokio::time::timeout(deadline, handler)
+        .await
+        .unwrap_or_else(|_| Error(StatusCode::REQUEST_TIMEOUT, "upload_timed_out").into_response());
     tracing::info!(
         status = response.status().as_u16(),
         elapsed_ms = started.elapsed().as_millis() as u64,
@@ -425,6 +440,28 @@ mod limit_tests {
         } else {
             Err(Error(response.status(), "limit"))
         }
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_before_polling_and_releases_on_timeout() {
+        let slots = tokio::sync::Semaphore::new(1);
+        let occupied = slots.acquire().await.unwrap();
+        let rejected = handle_upload(&slots, std::time::Duration::from_secs(1), async {
+            panic!("a saturated upload must not poll its handler")
+        })
+        .await;
+        assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+        drop(occupied);
+        let expired =
+            handle_upload(&slots, std::time::Duration::ZERO, std::future::pending()).await;
+        assert_eq!(expired.status(), StatusCode::REQUEST_TIMEOUT);
+        let accepted = handle_upload(&slots, std::time::Duration::from_secs(1), async {
+            assert_eq!(slots.available_permits(), 0);
+            StatusCode::CREATED.into_response()
+        })
+        .await;
+        assert_eq!(accepted.status(), StatusCode::CREATED);
+        assert_eq!(slots.available_permits(), 1);
     }
 
     #[tokio::test]
